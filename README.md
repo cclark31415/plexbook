@@ -1,6 +1,8 @@
 # PlexBook
 
-**PlexBook** is a lightweight, non-DRM audiobook player that streams directly from your Plex media server or plays local audio files on your device.
+**PlexBook** is a lightweight, non-DRM audiobook player that streams directly from your Plex media server or plays local audio files on your device.  This is a third-party client and has no direct association with Plex Media Server or the official Plex clients.  It was created because Plex does support M4B playback, it merely treats them as a single file.  I wanted to be able to have greater control over the audiobook, so I created PlexBook.
+
+NOTE:  PlexBook can not play or handle any items encoded with DRM such as those from Audible.  I **do not** support piracy and encourage everyone to keep paying authors for their work so they can continue providing us with entertainment.
 
 ---
 
