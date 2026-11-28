@@ -96,6 +96,5 @@
     - `@capacitor/filesystem` upgraded to `8.1.6`.
     - `androidx.media3` (`media3-session`, `media3-exoplayer`) upgraded to stable `1.11.1`.
     - `androidx.webkit` upgraded to stable `1.18.0`.
-36. Feedback Submission Form (`#feedbackFormSection`):
-    - Preferences modal feature containing optional First Name, optional Last Name, required Email Address, required Feedback text area, and "Please reply to me" checkbox (`#feedbackReplyRequested`).
-    - Submits feedback securely via AJAX API (`Formsubmit.co`), delivering structured user feedback and reply requests directly to developer inbox (`chris@chrisclark.net`).
+36. Feedback & GitHub Issues Link:
+    - Preferences modal feature providing a direct link button (`💬 GitHub Issues Page`) to the project's official GitHub Issues page (`https://github.com/cclark31415/plexbook/issues`), allowing users to submit feedback, report bugs, and request features directly.

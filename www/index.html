@@ -105,33 +105,12 @@
         <button id="disconnectPlexBtn" class="btn" hidden>Disconnect Plex</button>
       </div>
 
-      <div id="feedbackFormSection" class="feedback-settings">
-        <h3>Send Feedback</h3>
-        <form id="feedbackForm" onsubmit="return false;">
-          <div class="feedback-row">
-            <label class="field">
-              <span>First Name (Optional)</span>
-              <input type="text" id="feedbackFirstName" placeholder="First Name" />
-            </label>
-            <label class="field">
-              <span>Last Name (Optional)</span>
-              <input type="text" id="feedbackLastName" placeholder="Last Name" />
-            </label>
-          </div>
-          <label class="field">
-            <span>Email Address (Required)</span>
-            <input type="email" id="feedbackEmail" placeholder="your@email.com" required />
-          </label>
-          <label class="field">
-            <span>Feedback / Comments (Required)</span>
-            <textarea id="feedbackText" rows="4" placeholder="Your feedback or suggestions..." required></textarea>
-          </label>
-          <label class="field toggle feedback-reply-toggle">
-            <input type="checkbox" id="feedbackReplyRequested" />
-            <span>Please reply to me</span>
-          </label>
-          <button type="submit" id="submitFeedbackBtn" class="btn primary" style="width: 100%; margin-top: 8px;">Send Feedback</button>
-        </form>
+      <div class="feedback-settings">
+        <h3>Feedback &amp; Issues</h3>
+        <p class="connection-info">Report bugs, request features, or submit feedback on our GitHub Issues page:</p>
+        <a href="https://github.com/cclark31415/plexbook/issues" target="_blank" rel="noopener" class="btn primary-sm" style="display: inline-flex; align-items: center; gap: 6px; text-decoration: none; margin-top: 4px;">
+          &#128172; GitHub Issues Page
+        </a>
       </div>
       <p class="prefs-note">Changes are saved to your browser cache.</p>
       <div class="prefs-about">

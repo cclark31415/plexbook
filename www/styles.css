@@ -182,27 +182,7 @@ html, body {
 }
 
 .plex-settings, .feedback-settings { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
-.feedback-settings h3 { margin: 0 0 10px; color: var(--accent); font-size: 0.95rem; text-transform: uppercase; }
-.feedback-row { display: flex; gap: 10px; }
-.feedback-row .field { flex: 1; }
-.feedback-settings input[type="text"],
-.feedback-settings input[type="email"],
-.feedback-settings textarea {
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 0.9rem;
-  font-family: inherit;
-}
-.feedback-settings textarea {
-  resize: vertical;
-}
-.feedback-reply-toggle {
-  margin-top: 6px;
-  margin-bottom: 6px;
-}
+.feedback-settings h3 { margin: 0 0 6px; color: var(--accent); font-size: 0.95rem; text-transform: uppercase; }
 .connection-info { font-size: 0.9rem; color: var(--muted); margin-bottom: 8px; }
 
 .add-local-actions { display: flex; gap: 12px; }
