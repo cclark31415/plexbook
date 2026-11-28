@@ -1465,6 +1465,68 @@ function setTheme(dark) {
   }
 }
 
+async function submitFeedback() {
+  const firstName = $("feedbackFirstName").value.trim();
+  const lastName = $("feedbackLastName").value.trim();
+  const email = $("feedbackEmail").value.trim();
+  const comments = $("feedbackText").value.trim();
+  const replyRequested = $("feedbackReplyRequested").checked;
+
+  if (!email) {
+    toast("Please enter your email address.");
+    $("feedbackEmail").focus();
+    return;
+  }
+  if (!comments) {
+    toast("Please enter your feedback comments.");
+    $("feedbackText").focus();
+    return;
+  }
+
+  const nameStr = (firstName || lastName) ? `${firstName} ${lastName}`.trim() : "PlexBook User";
+  const replyStr = replyRequested ? "Yes (Please reply)" : "No";
+
+  const btn = $("submitFeedbackBtn");
+  btn.disabled = true;
+  btn.textContent = "Sending...";
+
+  try {
+    const res = await fetch("https://formsubmit.co/ajax/chris@chrisclark.net", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json"
+      },
+      body: JSON.stringify({
+        _subject: `PlexBook Feedback from ${nameStr}`,
+        "First Name": firstName || "(None)",
+        "Last Name": lastName || "(None)",
+        Email: email,
+        "Reply Requested": replyStr,
+        Feedback: comments,
+        _template: "table"
+      })
+    });
+
+    if (res.ok) {
+      toast("Thank you! Your feedback has been sent.", 3500);
+      $("feedbackFirstName").value = "";
+      $("feedbackLastName").value = "";
+      $("feedbackEmail").value = "";
+      $("feedbackText").value = "";
+      $("feedbackReplyRequested").checked = false;
+    } else {
+      throw new Error("Feedback service error");
+    }
+  } catch (err) {
+    console.error("Feedback submission error:", err);
+    toast("Could not send feedback. Please check connection.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Send Feedback";
+  }
+}
+
 // Event wiring
 function init() {
   loadPositions();
@@ -1563,6 +1625,14 @@ function init() {
   $("prefsClose").addEventListener("click", () => ($("prefsModal").hidden = true));
   $("prefTheme").addEventListener("change", (e) => setTheme(e.target.checked));
   $("prefSpectrum").addEventListener("change", (e) => toggleSpectrum(e.target.checked));
+
+  const feedbackForm = $("feedbackForm");
+  if (feedbackForm) {
+    feedbackForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitFeedback();
+    });
+  }
 
   state.progressScope = localStorage.getItem("plexbook_progress_scope") || "chapter";
   const prefScopeSel = $("prefProgressScope");
