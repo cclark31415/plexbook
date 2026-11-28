@@ -91,3 +91,8 @@
     - Automatically builds Android APK (`PlexBook-debug.apk`) on every push to `main` branch or manual trigger (`workflow_dispatch`).
     - Uploads the compiled APK as a downloadable workflow artifact on GitHub.
     - Automatically publishes an official GitHub Release with `PlexBook-debug.apk` attached whenever a version tag (e.g. `v1.0.0`) is pushed.
+35. Updated Stable Dependencies:
+    - `@capacitor/core`, `@capacitor/android`, `@capacitor/cli` upgraded to `8.6.3`.
+    - `@capacitor/filesystem` upgraded to `8.1.6`.
+    - `androidx.media3` (`media3-session`, `media3-exoplayer`) upgraded to stable `1.11.1`.
+    - `androidx.webkit` upgraded to stable `1.18.0`.
