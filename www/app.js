@@ -1003,17 +1003,19 @@ function getDuration() {
   return state.audio ? state.audio.duration || 0 : 0;
 }
 
+function updateChapterNameDisplay() {
+  const ch = state.chapters[state.currentChapterIndex];
+  const nameEl = $("currentChapterName");
+  if (nameEl) {
+    nameEl.textContent = ch ? ch.name : "No chapters";
+  }
+}
+
 function updateChapterSelection() {
   const curTime = getCurrentTime();
   const idx = chapterIndexFor(state.currentTrackIndex, curTime);
-  if (idx !== state.currentChapterIndex) {
-    state.currentChapterIndex = idx;
-    const ch = state.chapters[idx];
-    const nameEl = $("currentChapterName");
-    if (nameEl) {
-      nameEl.textContent = ch ? ch.name : "No chapters";
-    }
-  }
+  state.currentChapterIndex = idx;
+  updateChapterNameDisplay();
 }
 
 const PLAY_ICON_SVG = '<svg class="play-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
@@ -1055,8 +1057,7 @@ function loadTrack(index, startTime = 0) {
 
   state.currentTrackIndex = index;
   state.currentChapterIndex = chapterIndexFor(index, startTime);
-  const sel = $("chapterSelect");
-  if (sel) sel.value = String(state.currentChapterIndex);
+  updateChapterNameDisplay();
 
   const currentTrack = state.tracks[index];
   if (currentTrack && currentTrack.duration) {
@@ -1679,7 +1680,7 @@ function init() {
     }
   });
 
-  $("buildStamp").textContent = "PlexBook v1.0.0";
+  $("buildStamp").textContent = "PlexBook v1.1.0";
 }
 
 init();

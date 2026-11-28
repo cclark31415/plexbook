@@ -167,18 +167,8 @@ public class PlaybackService extends MediaLibraryService {
                     .add(customForward)
                     .build();
 
-                Player.Commands playerCommands = defaultResult.availablePlayerCommands
-                    .buildUpon()
-                    .add(Player.COMMAND_PLAY_PAUSE)
-                    .add(Player.COMMAND_PREPARE)
-                    .add(Player.COMMAND_SEEK_BACK)
-                    .add(Player.COMMAND_SEEK_FORWARD)
-                    .add(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_NEXT)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .add(Player.COMMAND_SET_SPEED_AND_PITCH)
-                    .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
-                    .add(Player.COMMAND_GET_TIMELINE)
+                Player.Commands playerCommands = new Player.Commands.Builder()
+                    .addAllCommands()
                     .build();
 
                 return MediaSession.ConnectionResult.accept(sessionCommands, playerCommands);
