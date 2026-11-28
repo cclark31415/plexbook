@@ -79,3 +79,7 @@
     - Current Chapter mode (`"chapter"`): Progress bar, elapsed time, total/remaining time, and slider scrubbing operate relative to the current active chapter boundary.
     - Total Book mode (`"book"`): Progress bar, elapsed time, total/remaining time, and slider scrubbing operate across the entire book duration and all audio tracks/files.
     - Interactive shortcut: Tapping directly on the left time label (`#currentTime`) in the player view toggles between Current Chapter progress and Total Book progress with a toast notification.
+32. Native Android Auto Integration & Resilient Offline Opening:
+    - `PlaybackService.java` extends Media3 `MediaLibraryService` and registers `<action android:name="androidx.media3.session.MediaLibraryService" />` & `<action android:name="android.media.browse.MediaBrowserService" />` intent filters.
+    - Android Auto dashboard car display streams current playing audiobook, artwork, metadata, timeline scrubber, play/pause controls, and custom `-30s` / `+30s` rewind/forward buttons.
+    - Offline Track & Chapter Fallback: If opening a Plex book while offline, `openBook()` gracefully falls back to cached track metadata in `localStorage` (`plexbook_last_played_book_data`) and downloaded files, ensuring the book opens and restores the exact saved chapter and timestamp without failing.

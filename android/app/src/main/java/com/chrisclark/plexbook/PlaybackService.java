@@ -8,6 +8,8 @@ import android.os.Handler;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.BaseAudioProcessor;
@@ -20,8 +22,9 @@ import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.session.CommandButton;
+import androidx.media3.session.LibraryResult;
+import androidx.media3.session.MediaLibraryService;
 import androidx.media3.session.MediaSession;
-import androidx.media3.session.MediaSessionService;
 import androidx.media3.session.SessionCommand;
 import androidx.media3.session.SessionCommands;
 import androidx.media3.session.SessionResult;
@@ -33,11 +36,12 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 
 @UnstableApi
-public class PlaybackService extends MediaSessionService {
+public class PlaybackService extends MediaLibraryService {
     public static final String ACTION_REWIND_30 = "ACTION_REWIND_30";
     public static final String ACTION_FORWARD_30 = "ACTION_FORWARD_30";
+    private static final String ROOT_ID = "root";
 
-    private MediaSession mediaSession = null;
+    private MediaLibrarySession mediaLibrarySession = null;
     private ExoPlayer player = null;
     private static final CustomAudioProcessor audioProcessor = new CustomAudioProcessor();
 
@@ -149,58 +153,90 @@ public class PlaybackService extends MediaSessionService {
             .setSessionCommand(customForward)
             .build();
 
-        mediaSession = new MediaSession.Builder(this, player)
-            .setSessionActivity(pendingIntent)
-            .setMediaButtonPreferences(ImmutableList.of(rewindButton, forwardButton))
-            .setCustomLayout(ImmutableList.of(rewindButton, forwardButton))
-            .setCallback(new MediaSession.Callback() {
-                @Override
-                public MediaSession.ConnectionResult onConnect(
-                    MediaSession session,
-                    MediaSession.ControllerInfo controller) {
-                    MediaSession.ConnectionResult defaultResult =
-                        MediaSession.Callback.super.onConnect(session, controller);
+        mediaLibrarySession = new MediaLibrarySession.Builder(this, player, new MediaLibrarySession.Callback() {
+            @Override
+            public MediaSession.ConnectionResult onConnect(
+                MediaSession session,
+                MediaSession.ControllerInfo controller) {
+                MediaSession.ConnectionResult defaultResult =
+                    MediaLibrarySession.Callback.super.onConnect(session, controller);
 
-                    SessionCommands sessionCommands = defaultResult.availableSessionCommands
-                        .buildUpon()
-                        .add(customRewind)
-                        .add(customForward)
-                        .build();
+                SessionCommands sessionCommands = defaultResult.availableSessionCommands
+                    .buildUpon()
+                    .add(customRewind)
+                    .add(customForward)
+                    .build();
 
-                    Player.Commands playerCommands = defaultResult.availablePlayerCommands
-                        .buildUpon()
-                        .add(Player.COMMAND_PLAY_PAUSE)
-                        .add(Player.COMMAND_PREPARE)
-                        .add(Player.COMMAND_SEEK_BACK)
-                        .add(Player.COMMAND_SEEK_FORWARD)
-                        .add(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
-                        .add(Player.COMMAND_SEEK_TO_NEXT)
-                        .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                        .add(Player.COMMAND_SET_SPEED_AND_PITCH)
-                        .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
-                        .add(Player.COMMAND_GET_TIMELINE)
-                        .build();
+                Player.Commands playerCommands = defaultResult.availablePlayerCommands
+                    .buildUpon()
+                    .add(Player.COMMAND_PLAY_PAUSE)
+                    .add(Player.COMMAND_PREPARE)
+                    .add(Player.COMMAND_SEEK_BACK)
+                    .add(Player.COMMAND_SEEK_FORWARD)
+                    .add(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SET_SPEED_AND_PITCH)
+                    .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_GET_TIMELINE)
+                    .build();
 
-                    return MediaSession.ConnectionResult.accept(sessionCommands, playerCommands);
+                return MediaSession.ConnectionResult.accept(sessionCommands, playerCommands);
+            }
+
+            @Override
+            public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(
+                MediaLibrarySession session,
+                MediaSession.ControllerInfo browser,
+                @Nullable LibraryParams params) {
+                MediaMetadata metadata = new MediaMetadata.Builder()
+                    .setTitle("PlexBook Library")
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .build();
+
+                MediaItem rootItem = new MediaItem.Builder()
+                    .setMediaId(ROOT_ID)
+                    .setMediaMetadata(metadata)
+                    .build();
+
+                return Futures.immediateFuture(LibraryResult.ofItem(rootItem, params));
+            }
+
+            @Override
+            public ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> onGetChildren(
+                MediaLibrarySession session,
+                MediaSession.ControllerInfo browser,
+                String parentId,
+                int page,
+                int pageSize,
+                @Nullable LibraryParams params) {
+                if (ROOT_ID.equals(parentId) && player != null && player.getCurrentMediaItem() != null) {
+                    return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(player.getCurrentMediaItem()), params));
                 }
+                return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params));
+            }
 
-                @Override
-                public ListenableFuture<SessionResult> onCustomCommand(
-                    MediaSession session,
-                    MediaSession.ControllerInfo controller,
-                    SessionCommand customCommand,
-                    Bundle args) {
-                    if (ACTION_REWIND_30.equals(customCommand.customAction)) {
-                        session.getPlayer().seekBack();
-                        return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
-                    } else if (ACTION_FORWARD_30.equals(customCommand.customAction)) {
-                        session.getPlayer().seekForward();
-                        return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
-                    }
-                    return MediaSession.Callback.super.onCustomCommand(session, controller, customCommand, args);
+            @Override
+            public ListenableFuture<SessionResult> onCustomCommand(
+                MediaSession session,
+                MediaSession.ControllerInfo controller,
+                SessionCommand customCommand,
+                Bundle args) {
+                if (ACTION_REWIND_30.equals(customCommand.customAction)) {
+                    session.getPlayer().seekBack();
+                    return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+                } else if (ACTION_FORWARD_30.equals(customCommand.customAction)) {
+                    session.getPlayer().seekForward();
+                    return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
                 }
-            })
-            .build();
+                return MediaLibrarySession.Callback.super.onCustomCommand(session, controller, customCommand, args);
+            }
+        })
+        .setSessionActivity(pendingIntent)
+        .setMediaButtonPreferences(ImmutableList.of(rewindButton, forwardButton))
+        .setCustomLayout(ImmutableList.of(rewindButton, forwardButton))
+        .build();
     }
 
     @Override
@@ -214,16 +250,16 @@ public class PlaybackService extends MediaSessionService {
             player.release();
             player = null;
         }
-        if (mediaSession != null) {
-            mediaSession.release();
-            mediaSession = null;
+        if (mediaLibrarySession != null) {
+            mediaLibrarySession.release();
+            mediaLibrarySession = null;
         }
         super.onDestroy();
     }
 
     @Nullable
     @Override
-    public MediaSession onGetSession(MediaSession.ControllerInfo controllerInfo) {
-        return mediaSession;
+    public MediaLibrarySession onGetSession(MediaSession.ControllerInfo controllerInfo) {
+        return mediaLibrarySession;
     }
 }

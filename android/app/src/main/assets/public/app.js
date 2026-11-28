@@ -553,8 +553,12 @@ async function openBook(bookId) {
         };
       });
     } catch (e) {
-      toast("Failed to load tracks: " + e.message);
-      return;
+      console.warn("Plex track load failed, falling back to cached tracks:", e);
+      state.tracks = (book.tracks || []).map((t) => ({ ...t, chapters: t.chapters || [] }));
+      if (state.tracks.length === 0) {
+        toast("Failed to load tracks from server or cache.");
+        return;
+      }
     }
   } else {
     state.tracks = (book.tracks || []).map((t) => ({ ...t, chapters: t.chapters || [] }));
