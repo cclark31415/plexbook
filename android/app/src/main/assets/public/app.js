@@ -818,14 +818,50 @@ function buildChapters() {
 }
 
 function populateChapters() {
-  const sel = $("chapterSelect");
-  sel.innerHTML = "";
-  state.chapters.forEach((c, i) => {
-    const opt = document.createElement("option");
-    opt.value = i;
-    opt.textContent = c.name;
-    sel.appendChild(opt);
+  const ch = state.chapters[state.currentChapterIndex];
+  const nameEl = $("currentChapterName");
+  if (nameEl) {
+    nameEl.textContent = ch ? ch.name : "No chapters";
+  }
+
+  const list = $("chapterList");
+  if (!list) return;
+  if (!state.chapters || state.chapters.length === 0) {
+    list.innerHTML = '<p class="modal-hint" style="padding:16px;">No chapters available.</p>';
+    return;
+  }
+
+  list.innerHTML = state.chapters.map((c, i) => {
+    const isActive = i === state.currentChapterIndex ? "active" : "";
+    return `<div class="chapter-item ${isActive}" data-index="${i}">
+      <span class="chapter-item-name">${c.name}</span>
+      <span class="chapter-item-time">${formatTime(c.startOffset)}</span>
+    </div>`;
+  }).join("");
+
+  list.querySelectorAll(".chapter-item").forEach((item) => {
+    item.addEventListener("click", () => {
+      const idx = parseInt(item.dataset.index);
+      selectChapter(idx);
+      $("chapterModal").hidden = true;
+    });
   });
+}
+
+function selectChapter(idx) {
+  const ch = state.chapters[idx];
+  if (!ch) return;
+  state.currentChapterIndex = idx;
+  const seekTime = ch.startOffset || 0;
+  state.nativePosition = seekTime;
+  updateTimeAndProgressBar();
+
+  if (ch.trackIndex === state.currentTrackIndex) {
+    performSeek(seekTime);
+  } else {
+    loadTrack(ch.trackIndex, seekTime);
+  }
+  populateChapters();
 }
 
 function chapterIndexFor(trackIndex, time) {
@@ -972,9 +1008,10 @@ function updateChapterSelection() {
   const idx = chapterIndexFor(state.currentTrackIndex, curTime);
   if (idx !== state.currentChapterIndex) {
     state.currentChapterIndex = idx;
-    const sel = $("chapterSelect");
-    if (sel) {
-      sel.value = String(idx);
+    const ch = state.chapters[idx];
+    const nameEl = $("currentChapterName");
+    if (nameEl) {
+      nameEl.textContent = ch ? ch.name : "No chapters";
     }
   }
 }
@@ -1577,6 +1614,10 @@ function init() {
     });
   }
   $("backToLibrary").addEventListener("click", backToLibrary);
+  const closePlayerBtn = $("closePlayerBtn");
+  if (closePlayerBtn) {
+    closePlayerBtn.addEventListener("click", backToLibrary);
+  }
   $("playPauseBtn").addEventListener("click", togglePlay);
   $("rewindBtn").addEventListener("click", () => seekRelative(-30));
   $("forwardBtn").addEventListener("click", () => seekRelative(30));
@@ -1590,26 +1631,20 @@ function init() {
     }
   });
 
-  $("chapterSelect").addEventListener("change", (e) => {
-    const idx = parseInt(e.target.value);
-    const ch = state.chapters[idx];
-    if (!ch) return;
-    state.currentChapterIndex = idx;
-    const seekTime = ch.startOffset || 0;
-    state.nativePosition = seekTime;
-    $("currentTime").textContent = formatTime(seekTime);
-    $("seekBar").value = seekTime;
+  const openChapterBtn = $("openChapterBtn");
+  if (openChapterBtn) {
+    openChapterBtn.addEventListener("click", () => {
+      populateChapters();
+      $("chapterModal").hidden = false;
+    });
+  }
 
-    if (ch.trackIndex === state.currentTrackIndex) {
-      if (isNative() && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaSession) {
-        window.Capacitor.Plugins.MediaSession.seek({ position: Math.round(seekTime * 1000) });
-      } else if (state.audio) {
-        state.audio.currentTime = seekTime;
-      }
-    } else {
-      loadTrack(ch.trackIndex, seekTime);
-    }
-  });
+  const chapterModalClose = $("chapterModalClose");
+  if (chapterModalClose) {
+    chapterModalClose.addEventListener("click", () => {
+      $("chapterModal").hidden = true;
+    });
+  }
 
   const dlBtn = $("downloadBookBtn");
   if (dlBtn) dlBtn.addEventListener("click", downloadCurrentBook);

@@ -83,3 +83,7 @@
     - `PlaybackService.java` extends Media3 `MediaLibraryService` and registers `<action android:name="androidx.media3.session.MediaLibraryService" />` & `<action android:name="android.media.browse.MediaBrowserService" />` intent filters.
     - Android Auto dashboard car display streams current playing audiobook, artwork, metadata, timeline scrubber, play/pause controls, and custom `-30s` / `+30s` rewind/forward buttons.
     - Offline Track & Chapter Fallback: If opening a Plex book while offline, `openBook()` gracefully falls back to cached track metadata in `localStorage` (`plexbook_last_played_book_data`) and downloaded files, ensuring the book opens and restores the exact saved chapter and timestamp without failing.
+33. Custom Chapter Selection Modal Window (`#chapterModal`):
+    - Replaced native OS dropdown picker with a custom Chapter Selection Modal window overlay.
+    - Displays chapter titles, chapter indices, and exact start times, highlighting the active chapter.
+    - Features a prominent `✕` Close button at the top right of the modal window header, allowing instant dismissal without requiring a system back-swipe gesture.

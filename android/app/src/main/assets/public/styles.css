@@ -545,8 +545,101 @@ body.dark .player-source-badge.downloaded {
   color: var(--text);
   font-size: 0.9rem;
 }
-.chapter-control { flex: 1; max-width: 300px; }
-.chapter-control select { width: 100%; }
+.chapter-control { flex: 1; max-width: 320px; }
+.chapter-picker-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.chapter-picker-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+#currentChapterName {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dropdown-arrow {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.chapter-modal-content {
+  max-width: 520px;
+  width: 90%;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+.chapter-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+.chapter-modal-header h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  color: var(--accent);
+}
+
+.chapter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  max-height: 60vh;
+  padding-right: 4px;
+}
+.chapter-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.chapter-item:hover {
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+.chapter-item.active {
+  border-color: var(--accent);
+  background: var(--accent-light);
+  font-weight: 600;
+}
+.chapter-item-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.95rem;
+}
+.chapter-item-time {
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin-left: 12px;
+  flex-shrink: 0;
+}
 
 .download-btn {
   background: var(--accent);

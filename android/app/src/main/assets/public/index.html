@@ -123,6 +123,17 @@
     </div>
   </div>
 
+  <!-- Chapter Selection Modal -->
+  <div id="chapterModal" class="modal" hidden>
+    <div class="modal-content chapter-modal-content">
+      <div class="chapter-modal-header">
+        <h2>Select Chapter</h2>
+        <button id="chapterModalClose" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+      <div id="chapterList" class="chapter-list"></div>
+    </div>
+  </div>
+
   <!-- Plex library picker modal -->
   <div id="plexLibraryModal" class="modal" hidden>
     <div class="modal-content">
@@ -225,10 +236,11 @@
         </div>
 
         <div class="chapter-control">
-          <label for="chapterSelect">Chapter</label>
-          <select id="chapterSelect">
-            <option value="0">No chapters</option>
-          </select>
+          <label>Chapter</label>
+          <button id="openChapterBtn" class="btn chapter-picker-btn">
+            <span id="currentChapterName">Chapter 1</span>
+            <span class="dropdown-arrow">&#9662;</span>
+          </button>
         </div>
 
         <button id="downloadBookBtn" class="btn control-btn download-btn" title="Download book" aria-label="Download book" hidden>&#11015; Download</button>
