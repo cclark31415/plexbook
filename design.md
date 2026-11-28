@@ -87,3 +87,7 @@
     - Replaced native OS dropdown picker with a custom Chapter Selection Modal window overlay.
     - Displays chapter titles, chapter indices, and exact start times, highlighting the active chapter.
     - Features a prominent `✕` Close button at the top right of the modal window header, allowing instant dismissal without requiring a system back-swipe gesture.
+34. Automated GitHub Actions CI/CD Pipeline (`.github/workflows/build-apk.yml`):
+    - Automatically builds Android APK (`PlexBook-debug.apk`) on every push to `main` branch or manual trigger (`workflow_dispatch`).
+    - Uploads the compiled APK as a downloadable workflow artifact on GitHub.
+    - Automatically publishes an official GitHub Release with `PlexBook-debug.apk` attached whenever a version tag (e.g. `v1.0.0`) is pushed.
