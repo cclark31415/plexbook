@@ -98,3 +98,7 @@
     - `androidx.webkit` upgraded to stable `1.18.0`.
 36. Feedback & GitHub Issues Link:
     - Preferences modal feature providing a direct link button (`💬 GitHub Issues Page`) to the project's official GitHub Issues page (`https://github.com/cclark31415/plexbook/issues`), allowing users to submit feedback, report bugs, and request features directly.
+37. Auto-Resync Native Playback State on App Resume / Car Reconnection (`syncNativePlaybackState()`):
+    - Added `getCurrentState()` method to `MediaSessionPlugin.java` allowing JavaScript to query live native `ExoPlayer` state (`isPlaying`, `position`, `duration`, `mediaItemIndex`).
+    - Added `syncNativePlaybackState()` in `app.js` triggered on app startup, `visibilitychange`, `focus`, and 5-second periodic interval.
+    - Ensures that when returning to the car or reopening/waking the app, the seek bar, progress bar, chapter selector, and elapsed/remaining time labels instantly resync to the exact active audio position playing in background `PlaybackService`.

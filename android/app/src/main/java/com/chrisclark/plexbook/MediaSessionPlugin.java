@@ -140,6 +140,22 @@ public class MediaSessionPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getCurrentState(PluginCall call) {
+        executeWhenControllerReady(() -> {
+            if (mediaController != null) {
+                JSObject ret = new JSObject();
+                ret.put("isPlaying", mediaController.isPlaying());
+                ret.put("position", mediaController.getCurrentPosition());
+                ret.put("duration", mediaController.getDuration());
+                ret.put("mediaItemIndex", mediaController.getCurrentMediaItemIndex());
+                call.resolve(ret);
+            } else {
+                call.reject("Media controller not ready");
+            }
+        });
+    }
+
+    @PluginMethod
     public void getFrequencyData(PluginCall call) {
         JSObject ret = new JSObject();
         JSArray arr = new JSArray();

@@ -1466,6 +1466,30 @@ function setTheme(dark) {
   }
 }
 
+function syncNativePlaybackState() {
+  if (isNative() && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaSession) {
+    window.Capacitor.Plugins.MediaSession.getCurrentState().then((res) => {
+      if (res) {
+        if (res.isPlaying !== undefined) {
+          state.playing = res.isPlaying;
+          updatePlayButton();
+        }
+        if (res.duration !== undefined && res.duration > 0) {
+          state.nativeDuration = res.duration / 1000;
+        }
+        if (res.position !== undefined && res.position > 0) {
+          state.nativePosition = res.position / 1000;
+        }
+        if (res.mediaItemIndex !== undefined) {
+          state.currentTrackIndex = res.mediaItemIndex;
+        }
+        updateTimeAndProgressBar();
+        updateChapterSelection();
+      }
+    }).catch(() => {});
+  }
+}
+
 // Event wiring
 function init() {
   loadPositions();
@@ -1531,13 +1555,30 @@ function init() {
     }
   }
 
+  let tickCount = 0;
   setInterval(() => {
-    if (isNative() && state.playing) {
-      state.nativePosition = (state.nativePosition || 0) + 1;
-      updateTimeAndProgressBar();
-      updateChapterSelection();
+    if (isNative()) {
+      tickCount++;
+      if (state.playing) {
+        state.nativePosition = (state.nativePosition || 0) + 1;
+        updateTimeAndProgressBar();
+        updateChapterSelection();
+      }
+      if (tickCount % 5 === 0) {
+        syncNativePlaybackState();
+      }
     }
   }, 1000);
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      syncNativePlaybackState();
+    }
+  });
+
+  window.addEventListener("focus", () => {
+    syncNativePlaybackState();
+  });
 
   // Plex auth
   $("signInBtn").addEventListener("click", startPlexAuth);
@@ -1680,7 +1721,7 @@ function init() {
     }
   });
 
-  $("buildStamp").textContent = "PlexBook v1.1.0";
+  $("buildStamp").textContent = "PlexBook v1.1.1";
 }
 
 init();
