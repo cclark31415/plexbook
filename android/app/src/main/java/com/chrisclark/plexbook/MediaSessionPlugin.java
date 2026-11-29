@@ -24,9 +24,24 @@ import com.google.common.util.concurrent.MoreExecutors;
 @CapacitorPlugin(name = "MediaSession")
 public class MediaSessionPlugin extends Plugin {
 
+    private static MediaSessionPlugin instance;
     private MediaController mediaController;
     private ListenableFuture<MediaController> controllerFuture;
     private long lastRequestedPositionMs = 0L;
+
+    public static void emitFrequencyData(float[] freqs) {
+        if (instance != null && freqs != null) {
+            JSObject ret = new JSObject();
+            JSArray arr = new JSArray();
+            for (float f : freqs) {
+                try {
+                    arr.put((double) f);
+                } catch (Exception e) {}
+            }
+            ret.put("frequencies", arr);
+            instance.notifyListeners("onFrequencyData", ret);
+        }
+    }
 
     private Long getPositionFromCall(PluginCall call) {
         Long l = call.getLong("position");
@@ -59,6 +74,7 @@ public class MediaSessionPlugin extends Plugin {
     @Override
     public void load() {
         super.load();
+        instance = this;
         Context context = getContext();
         SessionToken sessionToken = new SessionToken(context, new ComponentName(context, PlaybackService.class));
         controllerFuture = new MediaController.Builder(context, sessionToken).buildAsync();
@@ -74,6 +90,9 @@ public class MediaSessionPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        if (instance == this) {
+            instance = null;
+        }
         if (controllerFuture != null) {
             MediaController.releaseFuture(controllerFuture);
             controllerFuture = null;

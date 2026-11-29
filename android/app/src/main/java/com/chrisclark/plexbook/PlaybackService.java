@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -44,6 +45,32 @@ public class PlaybackService extends MediaLibraryService {
     private MediaLibrarySession mediaLibrarySession = null;
     private ExoPlayer player = null;
     private static final CustomAudioProcessor audioProcessor = new CustomAudioProcessor();
+
+    private final Handler fftHandler = new Handler(Looper.getMainLooper());
+    private boolean isFftRunning = false;
+    private final Runnable fftRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (player != null && player.isPlaying()) {
+                MediaSessionPlugin.emitFrequencyData(CustomAudioProcessor.getFrequencies());
+                fftHandler.postDelayed(this, 16);
+            } else {
+                isFftRunning = false;
+            }
+        }
+    };
+
+    private void startFftTimer() {
+        if (!isFftRunning) {
+            isFftRunning = true;
+            fftHandler.post(fftRunnable);
+        }
+    }
+
+    private void stopFftTimer() {
+        isFftRunning = false;
+        fftHandler.removeCallbacks(fftRunnable);
+    }
 
     public static float[] getFftFrequencies() {
         return CustomAudioProcessor.getFrequencies();
@@ -130,6 +157,17 @@ public class PlaybackService extends MediaLibraryService {
             .setSeekBackIncrementMs(30000)
             .setSeekForwardIncrementMs(30000)
             .build();
+
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onIsPlayingChanged(boolean isPlaying) {
+                if (isPlaying) {
+                    startFftTimer();
+                } else {
+                    stopFftTimer();
+                }
+            }
+        });
 
         Intent intent = new Intent(this, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -236,6 +274,7 @@ public class PlaybackService extends MediaLibraryService {
 
     @Override
     public void onDestroy() {
+        stopFftTimer();
         if (player != null) {
             player.release();
             player = null;

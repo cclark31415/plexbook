@@ -263,8 +263,8 @@ async function startPlexAuth() {
   try {
     const pin = await PlexAPI.getPin();
     const authUrl = PlexAPI.getAuthUrl(pin.id, pin.code);
-    window.open(authUrl, "_blank");
-    toast("Complete sign-in in the Plex window...", 5000);
+    toast("Opening Plex sign-in...", 3000);
+    window.location.href = authUrl;
 
     let attempts = 0;
     state.pinPollTimer = setInterval(async () => {
@@ -1068,32 +1068,8 @@ function loadTrack(index, startTime = 0) {
   const trackUrl = state.tracks[index].url;
   console.log("Loading track:", index, trackUrl);
 
-  if (isNative()) {
-    if (state.audio) {
-      try { state.audio.pause(); } catch (e) {}
-      state.audio = null;
-    }
-    state.nativePosition = startTime;
-    updateTimeAndProgressBar();
-
-    updateNativeMediaSession("load", {
-      url: trackUrl,
-      title: state.currentBook ? state.currentBook.title : "PlexBook",
-      artist: state.currentBook ? state.currentBook.author : "",
-      artworkUrl: state.currentBook ? state.currentBook.thumb : "",
-      position: startTime || 0
-    });
-
-    if (state.playing) {
-      updateNativeMediaSession("play");
-    }
-    startPositionSaving();
-    return;
-  }
-
-  // Web Browser fallback
   if (state.audio) {
-    state.audio.pause();
+    try { state.audio.pause(); } catch (e) {}
     state.audio.removeEventListener("timeupdate", onTimeUpdate);
     state.audio.removeEventListener("ended", onTrackEnded);
     state.audio.removeEventListener("loadedmetadata", onMetadataLoaded);
@@ -1135,6 +1111,29 @@ function loadTrack(index, startTime = 0) {
     try { setupSpectrum(); } catch (e) { console.warn("Spectrum setup failed:", e); }
   }
 
+  if (isNative()) {
+    if (state.audio) {
+      try { state.audio.pause(); } catch (e) {}
+      state.audio = null;
+    }
+    state.nativePosition = startTime;
+    updateTimeAndProgressBar();
+
+    updateNativeMediaSession("load", {
+      url: trackUrl,
+      title: state.currentBook ? state.currentBook.title : "PlexBook",
+      artist: state.currentBook ? state.currentBook.author : "",
+      artworkUrl: state.currentBook ? state.currentBook.thumb : "",
+      position: startTime || 0
+    });
+
+    if (state.playing) {
+      updateNativeMediaSession("play");
+    }
+    startPositionSaving();
+    return;
+  }
+
   if (state.playing) {
     const p = state.audio.play();
     if (p !== undefined) {
@@ -1145,6 +1144,7 @@ function loadTrack(index, startTime = 0) {
         toast("Playback failed: " + (err.message || "Check network/server"));
       });
     }
+    if (isNative()) updateNativeMediaSession("play");
   }
 
   startPositionSaving();
@@ -1321,14 +1321,6 @@ function drawSpectrum() {
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#e5a00d";
 
     if (isNative()) {
-      if (state.playing && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaSession) {
-        window.Capacitor.Plugins.MediaSession.getFrequencyData().then((res) => {
-          if (res && res.frequencies && res.frequencies.length > 0) {
-            state.nativeFrequencies = res.frequencies;
-          }
-        }).catch(() => {});
-      }
-
       const bufferLength = 32;
       const barWidth = canvas.width / bufferLength;
       let x = 0;
@@ -1344,13 +1336,15 @@ function drawSpectrum() {
             ? state.nativeFrequencies[i]
             : 0;
 
-          const targetAmp = Math.min(0.85, Math.pow(rawAmp * 1.8, 0.7));
+          // 100% Pure Hardware PCM Audio Data - Zero synthetic wave modulation
+          const targetAmp = Math.min(0.88, Math.pow(rawAmp * 2.2, 0.65));
           const targetHeight = Math.max(4 * dpr, targetAmp * canvas.height);
 
+          // Instant attack, smooth peak decay
           if (targetHeight > state.spectrumPeaks[i]) {
             state.spectrumPeaks[i] = targetHeight;
           } else {
-            state.spectrumPeaks[i] = Math.max(4 * dpr, state.spectrumPeaks[i] * 0.82);
+            state.spectrumPeaks[i] = Math.max(4 * dpr, state.spectrumPeaks[i] * 0.80);
           }
           barHeight = state.spectrumPeaks[i];
         } else {
@@ -1383,36 +1377,6 @@ function drawSpectrum() {
       ctx.globalAlpha = 1;
       return;
     }
-
-    // Stationary Multi-Band Frequency Spectrum Visualizer (Stationary vertical pulsing, ZERO horizontal scrolling)
-    const bufferLength = 32;
-    const barWidth = canvas.width / bufferLength;
-    let x = 0;
-    const now = Date.now() / 1000;
-
-    for (let i = 0; i < bufferLength; i++) {
-      let barHeight = 0;
-      if (state.playing) {
-        const freqRatio = i / bufferLength;
-        const envelope = Math.sin(Math.PI * (freqRatio * 0.85 + 0.1));
-
-        // Independent stationary oscillation rates per bar (no spatial phase gradient)
-        const rate1 = 2.5 + ((i * 7) % 11) * 0.7;
-        const rate2 = 4.2 + ((i * 13) % 7) * 1.1;
-        const staticPhase = (i * 2.39) % 3.14159;
-
-        const pulse = Math.abs(Math.sin(now * rate1 + staticPhase) * 0.6 + Math.cos(now * rate2 + staticPhase * 0.5) * 0.4);
-        const val = Math.max(0.08, pulse * envelope * 0.95);
-        barHeight = val * canvas.height;
-      } else {
-        barHeight = 4 * dpr;
-      }
-      ctx.fillStyle = accent;
-      ctx.globalAlpha = state.playing ? 0.55 + (barHeight / canvas.height) * 0.45 : 0.25;
-      ctx.fillRect(x, canvas.height - barHeight, Math.max(1, barWidth - 2 * dpr), barHeight);
-      x += barWidth;
-    }
-    ctx.globalAlpha = 1;
   }
 
   stopSpectrum();
@@ -1517,6 +1481,11 @@ function init() {
   if (isNative() && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaSession) {
     try {
       const ms = window.Capacitor.Plugins.MediaSession;
+      ms.addListener("onFrequencyData", (data) => {
+        if (data && data.frequencies && data.frequencies.length > 0) {
+          state.nativeFrequencies = data.frequencies;
+        }
+      });
       ms.addListener("onPlaybackStateChanged", (data) => {
         if (data && data.isPlaying !== undefined) {
           state.playing = data.isPlaying;
@@ -1721,7 +1690,7 @@ function init() {
     }
   });
 
-  $("buildStamp").textContent = "PlexBook v1.1.1";
+  $("buildStamp").textContent = "PlexBook v1.1.2";
 }
 
 init();

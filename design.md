@@ -102,3 +102,6 @@
     - Added `getCurrentState()` method to `MediaSessionPlugin.java` allowing JavaScript to query live native `ExoPlayer` state (`isPlaying`, `position`, `duration`, `mediaItemIndex`).
     - Added `syncNativePlaybackState()` in `app.js` triggered on app startup, `visibilitychange`, `focus`, and 5-second periodic interval.
     - Ensures that when returning to the car or reopening/waking the app, the seek bar, progress bar, chapter selector, and elapsed/remaining time labels instantly resync to the exact active audio position playing in background `PlaybackService`.
+38. Hardware Audio PCM Spectrum Visualizer (`v1.1.2`):
+    - Configured `MediaSessionPlugin.java` to emit real 100% hardware audio PCM frequency spectrum magnitudes directly from ExoPlayer's decoder.
+    - Removed synthetic wave modulation for 100% mathematical fidelity to narrator voice volume and pitch frequencies.

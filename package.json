@@ -1,6 +1,6 @@
 {
   "name": "plexbook",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Audiobook player for Plex and local files",
   "main": "www/index.html",
   "scripts": {
