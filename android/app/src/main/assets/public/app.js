@@ -1,5 +1,6 @@
 const POSITION_SAVE_INTERVAL = 10000;
 const ARTICLES = /^(the|a|an)\s+/i;
+const APP_VERSION = "1.3.0";
 
 const state = {
   library: [],
@@ -1759,7 +1760,75 @@ function init() {
     }
   });
 
-  $("buildStamp").textContent = "PlexBook v1.2.0";
+  $("buildStamp").textContent = `PlexBook v${APP_VERSION}`;
+  const prefsVersionStamp = $("prefsVersionStamp");
+  if (prefsVersionStamp) {
+    prefsVersionStamp.textContent = `v${APP_VERSION}`;
+  }
+
+  checkForUpdates();
+}
+
+async function checkForUpdates() {
+  try {
+    const dismissedUntil = parseInt(localStorage.getItem("plexbook_update_dismissed_until") || "0", 10);
+    if (Date.now() < dismissedUntil) return;
+
+    const res = await fetch("https://api.github.com/repos/cclark31415/plexbook/releases/latest");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.tag_name) return;
+
+    const latestVersion = data.tag_name.replace(/^v/, "");
+
+    // Compare versions (e.g., "1.3.0" vs "1.2.1")
+    const currentParts = APP_VERSION.split('.').map(Number);
+    const latestParts = latestVersion.split('.').map(Number);
+    let isNewer = false;
+
+    for (let i = 0; i < Math.max(currentParts.length, latestParts.length); i++) {
+      const curVal = currentParts[i] || 0;
+      const latVal = latestParts[i] || 0;
+      if (latVal > curVal) {
+        isNewer = true;
+        break;
+      }
+      if (latVal < curVal) {
+        break;
+      }
+    }
+
+    if (isNewer) {
+      const updateModal = $("updateModal");
+      if (updateModal) {
+        const updateVersionLabel = $("updateVersionLabel");
+        if (updateVersionLabel) updateVersionLabel.textContent = "v" + latestVersion;
+
+        updateModal.hidden = false;
+
+        const dismissHandler = () => {
+          // Remind again in 7 days (7 * 24 * 60 * 60 * 1000 = 604800000)
+          localStorage.setItem("plexbook_update_dismissed_until", Date.now() + 604800000);
+          updateModal.hidden = true;
+        };
+
+        const updateDismissBtn = $("updateDismissBtn");
+        if (updateDismissBtn) updateDismissBtn.onclick = dismissHandler;
+
+        const updateDownloadBtn = $("updateDownloadBtn");
+        if (updateDownloadBtn) {
+          updateDownloadBtn.onclick = () => {
+            updateModal.hidden = true;
+            if (isNative()) {
+              window.open("https://github.com/cclark31415/plexbook/releases/latest", "_system");
+            }
+          };
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("Failed to check for updates:", e);
+  }
 }
 
 init();

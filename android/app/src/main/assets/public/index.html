@@ -73,7 +73,7 @@
   <div id="prefsModal" class="modal" hidden>
     <div class="modal-content">
       <button id="prefsClose" class="modal-close" aria-label="Close">&times;</button>
-      <h2>Preferences</h2>
+      <h2>Preferences <span id="prefsVersionStamp" style="font-size: 0.8rem; color: var(--muted); font-weight: normal; margin-left: 8px;"></span></h2>
       <div class="prefs-list">
         <label class="field toggle">
           <input type="checkbox" id="prefTheme" />
@@ -169,6 +169,18 @@
       </div>
       <input type="file" id="fileInput" accept="audio/*" multiple hidden />
       <input type="file" id="folderInput" webkitdirectory="" directory="" hidden />
+    </div>
+  </div>
+
+  <!-- Update Available Modal -->
+  <div id="updateModal" class="modal" hidden>
+    <div class="modal-content" style="text-align: center;">
+      <h2 style="margin-top: 0;">Update Available</h2>
+      <p style="margin-bottom: 24px;">A new version of PlexBook (<span id="updateVersionLabel"></span>) is available!</p>
+      <div style="display: flex; gap: 12px; justify-content: center;">
+        <button id="updateDismissBtn" class="btn" style="flex: 1;">Remind me later</button>
+        <a id="updateDownloadBtn" class="btn primary" href="https://github.com/cclark31415/plexbook/releases/latest" target="_blank" rel="noopener" style="flex: 1; text-decoration: none; display: flex; align-items: center; justify-content: center;">Download</a>
+      </div>
     </div>
   </div>
 
