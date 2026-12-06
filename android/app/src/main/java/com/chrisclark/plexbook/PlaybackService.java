@@ -232,6 +232,22 @@ public class PlaybackService extends MediaLibraryService {
             }
 
             @Override
+            public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onPlaybackResumption(
+                MediaSession session,
+                MediaSession.ControllerInfo controller) {
+                Player p = session.getPlayer();
+                if (p != null && p.getCurrentMediaItem() != null) {
+                    MediaSession.MediaItemsWithStartPosition items = new MediaSession.MediaItemsWithStartPosition(
+                        ImmutableList.of(p.getCurrentMediaItem()),
+                        p.getCurrentMediaItemIndex(),
+                        p.getCurrentPosition()
+                    );
+                    return Futures.immediateFuture(items);
+                }
+                return MediaLibrarySession.Callback.super.onPlaybackResumption(session, controller);
+            }
+
+            @Override
             public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(
                 MediaLibrarySession session,
                 MediaSession.ControllerInfo browser,
