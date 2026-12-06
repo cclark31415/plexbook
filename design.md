@@ -106,3 +106,6 @@
     - Configured `MediaSessionPlugin.java` to emit real 100% hardware audio PCM frequency spectrum magnitudes directly from ExoPlayer's decoder.
     - Removed synthetic wave modulation for 100% mathematical fidelity to narrator voice volume and pitch frequencies.
 39. Add functionality to delete downloaded content by clicking on the "Downloaded - playing locally" banner.  A acknowledgement prompt should let the user know that it is permanent and cannot be undone.  Once acknowledged, the file is deleted and the state of it in the library no longer reflects its "local" status.
+40. Android Auto Resumption & Automotive App Descriptor (`v1.3.1`):
+    - Added `automotive_app_desc.xml` and registered `<meta-data android:name="com.google.android.gms.car.application" ... />` in `AndroidManifest.xml` so Android Auto natively lists PlexBook on car screens and remembers recent playback state.
+    - Implemented `onPlaybackResumption` in `PlaybackService.java` returning `MediaItemsWithStartPosition` so Android Auto seamlessly resumes playback upon car reconnection.

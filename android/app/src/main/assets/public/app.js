@@ -1,6 +1,6 @@
 const POSITION_SAVE_INTERVAL = 10000;
 const ARTICLES = /^(the|a|an)\s+/i;
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 
 const state = {
   library: [],
