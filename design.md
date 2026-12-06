@@ -105,3 +105,4 @@
 38. Hardware Audio PCM Spectrum Visualizer (`v1.1.2`):
     - Configured `MediaSessionPlugin.java` to emit real 100% hardware audio PCM frequency spectrum magnitudes directly from ExoPlayer's decoder.
     - Removed synthetic wave modulation for 100% mathematical fidelity to narrator voice volume and pitch frequencies.
+39. Add functionality to delete downloaded content by clicking on the "Downloaded - playing locally" banner.  A acknowledgement prompt should let the user know that it is permanent and cannot be undone.  Once acknowledged, the file is deleted and the state of it in the library no longer reflects its "local" status.

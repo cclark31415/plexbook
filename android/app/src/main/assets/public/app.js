@@ -519,6 +519,21 @@ async function openBook(bookId) {
   const book = state.library.find((b) => b.id === bookId);
   if (!book) return;
 
+  if (state.currentBook && state.currentBook.id !== book.id) {
+    if (state.positionTimer) {
+      clearInterval(state.positionTimer);
+      state.positionTimer = null;
+    }
+    saveCurrentPosition();
+    state.nativePosition = 0;
+    if (state.audio) state.audio.currentTime = 0;
+  }
+
+  // Pre-fetch position variables before any async awaits to prevent race conditions
+  const pos = state.positions[book.id];
+  const trackIdx = pos ? (pos.trackIndex || 0) : 0;
+  const time = pos ? (pos.time || 0) : 0;
+
   state.currentBook = book;
 
   localStorage.setItem("plexbook_last_played_book_id", bookId);
@@ -610,15 +625,24 @@ async function openBook(bookId) {
   if (badge) {
     const isDownloaded = !!(state.downloads[book.id] && state.downloads[book.id].uris && state.downloads[book.id].uris.length);
     badge.hidden = false;
+
+    // Clear any previous click listeners by replacing the element
+    const newBadge = badge.cloneNode(true);
+    badge.parentNode.replaceChild(newBadge, badge);
+
     if (isDownloaded) {
-      badge.className = "player-source-badge downloaded";
-      badge.innerHTML = "&#10003; Downloaded &bull; Playing Locally";
+      newBadge.className = "player-source-badge downloaded";
+      newBadge.innerHTML = "&#10003; Downloaded &bull; Playing Locally (Click to delete)";
+      newBadge.style.cursor = "pointer";
+      newBadge.addEventListener("click", () => deleteDownloadedBook(book.id));
     } else if (book.source === "plex") {
-      badge.className = "player-source-badge streaming";
-      badge.textContent = "Streaming from Plex";
+      newBadge.className = "player-source-badge streaming";
+      newBadge.textContent = "Streaming from Plex";
+      newBadge.style.cursor = "default";
     } else {
-      badge.className = "player-source-badge local";
-      badge.textContent = "Local file";
+      newBadge.className = "player-source-badge local";
+      newBadge.textContent = "Local file";
+      newBadge.style.cursor = "default";
     }
   }
 
@@ -650,10 +674,6 @@ async function openBook(bookId) {
     const alreadyDownloaded = !!(state.downloads[book.id] && state.downloads[book.id].uris);
     downloadBtn.hidden = !(book.source === "plex" && isNative()) || alreadyDownloaded;
   }
-
-  const pos = state.positions[book.id];
-  const trackIdx = pos ? (pos.trackIndex || 0) : 0;
-  const time = pos ? (pos.time || 0) : 0;
 
   const currentTrack = state.tracks[trackIdx];
   if (currentTrack && currentTrack.duration) {
@@ -767,13 +787,54 @@ async function downloadCurrentBook() {
   }
 
   if (btn) { btn.hidden = true; btn.disabled = false; btn.textContent = "⬇ Download"; }
-  const badge = $("playerSourceBadge");
-  if (badge) {
-    badge.hidden = false;
-    badge.className = "player-source-badge downloaded";
-    badge.innerHTML = "&#10003; Downloaded &bull; Playing Locally";
-  }
+
+  // Re-run openBook to correctly render the UI updates (badge click listeners, etc.)
+  openBook(book.id);
+
   toast(`Downloaded "${book.title}"` + (parsedChapters.length > 0 ? ` (${parsedChapters.length} chapters)` : ""));
+}
+
+async function deleteDownloadedBook(bookId) {
+  if (!confirm("Are you sure you want to delete this downloaded audiobook? This is permanent and cannot be undone.")) {
+    return;
+  }
+
+  const dl = state.downloads[bookId];
+  if (!dl || !dl.uris) return;
+
+  const Filesystem = getFilesystem();
+  if (Filesystem) {
+    // Delete the entire parent directory recursively rather than iterating file-by-file
+    const bookDirName = safeFilename(state.library.find(b => b.id === bookId)?.title || "Unknown");
+    try {
+      await Filesystem.rmdir({
+        path: `audiobooks/${bookDirName}`,
+        directory: "DATA",
+        recursive: true
+      });
+    } catch (e) {
+      console.warn("Error deleting audiobook directory recursively:", e);
+      // Fallback: Delete using the old absolute path parsing method if recursive directory deletion fails
+      try {
+        for (const uri of dl.uris) {
+          let path = uri;
+          if (uri.startsWith("file://")) {
+            path = uri.replace("file://", "");
+          }
+          await Filesystem.deleteFile({ path: path }).catch(() => {});
+        }
+      } catch (fallbackError) {
+        console.warn("Fallback file deletion failed:", fallbackError);
+      }
+    }
+  }
+
+  delete state.downloads[bookId];
+  saveDownloads();
+  toast("Downloaded files deleted.");
+
+  // Re-open the book to trigger streaming fallback and UI updates
+  openBook(bookId);
 }
 
 function buildChapters() {
@@ -1234,31 +1295,39 @@ function seekRelative(seconds) {
   state.audio.currentTime = Math.max(0, Math.min(state.audio.duration || 0, state.audio.currentTime + seconds));
 }
 
+function saveCurrentPosition() {
+  if (!state.currentBook || !state.tracks || state.tracks.length === 0) return;
+  const curTime = getCurrentTime();
+  const dur = getDuration();
+  const totalDuration = state.tracks.reduce((sum, t) => sum + (t.duration || dur || 0), 0);
+  let elapsed = 0;
+  for (let i = 0; i < state.currentTrackIndex; i++) {
+    elapsed += state.tracks[i].duration || 0;
+  }
+  elapsed += curTime;
+  const percent = totalDuration > 0 ? elapsed / totalDuration : 0;
+
+  state.positions[state.currentBook.id] = {
+    trackIndex: state.currentTrackIndex,
+    time: curTime,
+    percent,
+    finished: false,
+  };
+  savePositions();
+}
+
 function startPositionSaving() {
   if (state.positionTimer) clearInterval(state.positionTimer);
-  state.positionTimer = setInterval(() => {
-    if (!state.currentBook) return;
-    const curTime = getCurrentTime();
-    const dur = getDuration();
-    const totalDuration = state.tracks.reduce((sum, t) => sum + (t.duration || dur || 0), 0);
-    let elapsed = 0;
-    for (let i = 0; i < state.currentTrackIndex; i++) {
-      elapsed += state.tracks[i].duration || 0;
-    }
-    elapsed += curTime;
-    const percent = totalDuration > 0 ? elapsed / totalDuration : 0;
-
-    state.positions[state.currentBook.id] = {
-      trackIndex: state.currentTrackIndex,
-      time: curTime,
-      percent,
-      finished: false,
-    };
-    savePositions();
-  }, POSITION_SAVE_INTERVAL);
+  state.positionTimer = setInterval(saveCurrentPosition, POSITION_SAVE_INTERVAL);
 }
 
 function backToLibrary() {
+  if (state.positionTimer) {
+    clearInterval(state.positionTimer);
+    state.positionTimer = null;
+  }
+  saveCurrentPosition();
+
   if (isNative()) {
     updateNativeMediaSession("pause");
   } else if (state.audio) {
@@ -1690,7 +1759,7 @@ function init() {
     }
   });
 
-  $("buildStamp").textContent = "PlexBook v1.1.2";
+  $("buildStamp").textContent = "PlexBook v1.2.0";
 }
 
 init();

@@ -77,10 +77,15 @@ public class PlaybackService extends MediaLibraryService {
     }
 
     public static class CustomAudioProcessor extends BaseAudioProcessor {
-        public static final float[] pcmFrequencies = new float[32];
+        public static final java.util.concurrent.ConcurrentLinkedQueue<float[]> frequencyQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        public static float[] lastFrequencies = new float[32];
 
         public static float[] getFrequencies() {
-            return pcmFrequencies;
+            float[] freqs = frequencyQueue.poll();
+            if (freqs != null) {
+                lastFrequencies = freqs;
+            }
+            return lastFrequencies;
         }
 
         @Override
@@ -93,24 +98,38 @@ public class PlaybackService extends MediaLibraryService {
             int remaining = inputBuffer.remaining();
             if (remaining <= 0) return;
 
-            int samples = remaining / 2;
-            if (samples >= 32) {
-                int step = samples / 32;
-                ByteOrder originalOrder = inputBuffer.order();
-                inputBuffer.order(ByteOrder.LITTLE_ENDIAN);
-                int originalPosition = inputBuffer.position();
+            int frameSizeBytes = 4096;
+            int frameCount = Math.max(1, remaining / frameSizeBytes);
+            int stepPerFrame = remaining / frameCount;
 
-                for (int i = 0; i < 32; i++) {
-                    int pos = originalPosition + (i * step * 2);
-                    if (pos + 1 < originalPosition + remaining) {
-                        short sample = inputBuffer.getShort(pos);
-                        float amp = Math.abs(sample) / 32768.0f;
-                        pcmFrequencies[i] = pcmFrequencies[i] * 0.3f + amp * 0.7f;
+            ByteOrder originalOrder = inputBuffer.order();
+            inputBuffer.order(ByteOrder.LITTLE_ENDIAN);
+            int originalPosition = inputBuffer.position();
+
+            for (int f = 0; f < frameCount; f++) {
+                float[] frameFreqs = new float[32];
+                int frameStart = originalPosition + (f * stepPerFrame);
+                int frameEnd = (f == frameCount - 1) ? originalPosition + remaining : frameStart + stepPerFrame;
+                int frameSamples = (frameEnd - frameStart) / 2;
+
+                if (frameSamples >= 32) {
+                    int step = frameSamples / 32;
+                    for (int i = 0; i < 32; i++) {
+                        int pos = frameStart + (i * step * 2);
+                        if (pos + 1 < frameEnd) {
+                            short sample = inputBuffer.getShort(pos);
+                            frameFreqs[i] = Math.abs(sample) / 32768.0f;
+                        }
                     }
                 }
-                inputBuffer.order(originalOrder);
-                inputBuffer.position(originalPosition);
+                frequencyQueue.offer(frameFreqs);
+                if (frequencyQueue.size() > 100) {
+                    frequencyQueue.poll();
+                }
             }
+
+            inputBuffer.order(originalOrder);
+            inputBuffer.position(originalPosition);
 
             ByteBuffer buffer = replaceOutputBuffer(remaining);
             buffer.put(inputBuffer);
