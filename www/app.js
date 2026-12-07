@@ -1,6 +1,6 @@
 const POSITION_SAVE_INTERVAL = 10000;
 const ARTICLES = /^(the|a|an)\s+/i;
-const APP_VERSION = "1.3.1";
+const APP_VERSION = "1.4.0";
 
 const state = {
   library: [],
@@ -164,6 +164,11 @@ function loadPlexAuth() {
   } catch { state.selectedLibraryKeys = []; }
 }
 
+function getActiveChapterName() {
+  const ch = state.chapters && state.chapters[state.currentChapterIndex];
+  return ch ? ch.name : "";
+}
+
 function updateNativeMediaSession(action, data) {
   if (isNative() && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaSession) {
     try {
@@ -173,8 +178,16 @@ function updateNativeMediaSession(action, data) {
           url: data.url,
           title: data.title || "PlexBook",
           artist: data.artist || "",
+          chapter: data.chapter || "",
           artworkUrl: data.artworkUrl || "",
           position: Math.round((data.position || 0) * 1000)
+        });
+      } else if (action === "updateMetadata" && data) {
+        ms.updateMetadata({
+          title: data.title || "PlexBook",
+          artist: data.artist || "",
+          chapter: data.chapter || "",
+          artworkUrl: data.artworkUrl || ""
         });
       } else if (action === "play") {
         ms.play();
@@ -1076,8 +1089,18 @@ function updateChapterNameDisplay() {
 function updateChapterSelection() {
   const curTime = getCurrentTime();
   const idx = chapterIndexFor(state.currentTrackIndex, curTime);
-  state.currentChapterIndex = idx;
-  updateChapterNameDisplay();
+  if (idx !== state.currentChapterIndex) {
+    state.currentChapterIndex = idx;
+    updateChapterNameDisplay();
+    if (isNative()) {
+      updateNativeMediaSession("updateMetadata", {
+        title: state.currentBook ? state.currentBook.title : "PlexBook",
+        artist: state.currentBook ? state.currentBook.author : "",
+        chapter: getActiveChapterName(),
+        artworkUrl: state.currentBook ? state.currentBook.thumb : ""
+      });
+    }
+  }
 }
 
 const PLAY_ICON_SVG = '<svg class="play-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
@@ -1185,6 +1208,7 @@ function loadTrack(index, startTime = 0) {
       url: trackUrl,
       title: state.currentBook ? state.currentBook.title : "PlexBook",
       artist: state.currentBook ? state.currentBook.author : "",
+      chapter: getActiveChapterName(),
       artworkUrl: state.currentBook ? state.currentBook.thumb : "",
       position: startTime || 0
     });

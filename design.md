@@ -109,3 +109,7 @@
 40. Android Auto Resumption & Automotive App Descriptor (`v1.3.1`):
     - Added `automotive_app_desc.xml` and registered `<meta-data android:name="com.google.android.gms.car.application" ... />` in `AndroidManifest.xml` so Android Auto natively lists PlexBook on car screens and remembers recent playback state.
     - Implemented `onPlaybackResumption` in `PlaybackService.java` returning `MediaItemsWithStartPosition` so Android Auto seamlessly resumes playback upon car reconnection.
+41. Android Auto Chapter Metadata Integration (`v1.4.0`):
+    - Added `chapter` metadata parameter to native `MediaSessionPlugin` (`loadMedia` and `updateMetadata`).
+    - Sets `MediaMetadata.subtitle`, `MediaMetadata.albumTitle`, and `MediaMetadata.displayTitle` ("Book Title • Chapter Name").
+    - Dynamically updates the active MediaMetadata in real-time as playback transitions between chapters, projecting the current chapter title directly onto the Android Auto car dashboard widget.

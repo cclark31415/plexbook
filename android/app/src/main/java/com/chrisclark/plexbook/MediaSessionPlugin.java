@@ -211,10 +211,56 @@ public class MediaSessionPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void updateMetadata(PluginCall call) {
+        String title = call.getString("title");
+        String artist = call.getString("artist");
+        String chapter = call.getString("chapter");
+        String artworkUrl = call.getString("artworkUrl");
+
+        executeWhenControllerReady(() -> {
+            if (mediaController != null && mediaController.getCurrentMediaItem() != null) {
+                MediaItem currentItem = mediaController.getCurrentMediaItem();
+                MediaMetadata.Builder metaBuilder = currentItem.mediaMetadata.buildUpon();
+
+                if (title != null) metaBuilder.setTitle(title);
+                if (artist != null) metaBuilder.setArtist(artist);
+                if (chapter != null && !chapter.isEmpty()) {
+                    metaBuilder.setSubtitle(chapter);
+                    metaBuilder.setAlbumTitle(chapter);
+                    if (title != null) {
+                        metaBuilder.setDisplayTitle(title + " • " + chapter);
+                    }
+                }
+                if (artworkUrl != null && !artworkUrl.isEmpty()) {
+                    try {
+                        metaBuilder.setArtworkUri(Uri.parse(artworkUrl));
+                    } catch (Exception e) {}
+                }
+
+                long curPos = mediaController.getCurrentPosition();
+                boolean isPlaying = mediaController.isPlaying();
+
+                MediaItem newItem = currentItem.buildUpon()
+                    .setMediaMetadata(metaBuilder.build())
+                    .build();
+
+                mediaController.setMediaItem(newItem, curPos);
+                if (isPlaying) {
+                    mediaController.play();
+                }
+                call.resolve();
+            } else {
+                call.reject("Media controller or item not ready");
+            }
+        });
+    }
+
+    @PluginMethod
     public void loadMedia(PluginCall call) {
         String url = call.getString("url");
         String title = call.getString("title", "Unknown Title");
         String artist = call.getString("artist", "Unknown Artist");
+        String chapter = call.getString("chapter", "");
         String artworkUrl = call.getString("artworkUrl");
         Long position = getPositionFromCall(call);
 
@@ -238,6 +284,12 @@ public class MediaSessionPlugin extends Plugin {
                     .setTitle(title)
                     .setArtist(artist)
                     .setIsPlayable(true);
+
+                if (chapter != null && !chapter.isEmpty()) {
+                    metaBuilder.setSubtitle(chapter);
+                    metaBuilder.setAlbumTitle(chapter);
+                    metaBuilder.setDisplayTitle(title + " • " + chapter);
+                }
 
                 if (artworkUrl != null && !artworkUrl.isEmpty()) {
                     try {
