@@ -113,3 +113,7 @@
     - Added `chapter` metadata parameter to native `MediaSessionPlugin` (`loadMedia` and `updateMetadata`).
     - Sets `MediaMetadata.subtitle`, `MediaMetadata.albumTitle`, and `MediaMetadata.displayTitle` ("Book Title • Chapter Name").
     - Dynamically updates the active MediaMetadata in real-time as playback transitions between chapters, projecting the current chapter title directly onto the Android Auto car dashboard widget.
+42. Chapter Attribution & Download Race Fix (`v1.4.1`):
+    - Snapshots book metadata, tracks, and chapters in `downloadCurrentBook()` before async downloads so switching books mid-download cannot save another book's chapters under the downloaded book.
+    - Added `openBookRequestId` cancellation guard and local track loading in `openBook()` to prevent concurrent book opens from cross-contaminating tracks or chapters.
+    - Preserves authoritative Plex chapters when opening downloaded books and tags cached download chapters with `chaptersBookId`, automatically self-healing legacy misattributed chapter entries both online and offline.

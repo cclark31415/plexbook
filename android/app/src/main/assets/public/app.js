@@ -1,6 +1,6 @@
 const POSITION_SAVE_INTERVAL = 10000;
 const ARTICLES = /^(the|a|an)\s+/i;
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.4.1";
 
 const state = {
   library: [],
@@ -528,10 +528,15 @@ async function handleLocalFiles(files, isFolderMode) {
   toast(`Added ${audioFiles.length} file(s)`);
 }
 
+let openBookRequestId = 0;
+const activeDownloads = new Set();
+
 // Playback
 async function openBook(bookId) {
   const book = state.library.find((b) => b.id === bookId);
   if (!book) return;
+
+  const requestId = ++openBookRequestId;
 
   if (state.currentBook && state.currentBook.id !== book.id) {
     if (state.positionTimer) {
@@ -541,6 +546,9 @@ async function openBook(bookId) {
     saveCurrentPosition();
     state.nativePosition = 0;
     if (state.audio) state.audio.currentTime = 0;
+    state.tracks = [];
+    state.chapters = [];
+    state.currentChapterIndex = 0;
   }
 
   // Pre-fetch position variables before any async awaits to prevent race conditions
@@ -563,10 +571,12 @@ async function openBook(bookId) {
     }));
   } catch (e) {}
 
+  let loadedTracks = [];
   if (book.source === "plex") {
     try {
       const tracks = await PlexAPI.getAlbumTracks(state.plexServerUrl, book.ratingKey, state.plexToken);
-      state.tracks = tracks.map((t) => {
+      if (requestId !== openBookRequestId) return;
+      loadedTracks = tracks.map((t) => {
         const part = (t.Media && t.Media[0] && t.Media[0].Part && t.Media[0].Part[0]) || {};
         const plexChapters = (t.Chapter || []).map((c) => ({
           name: c.tag || c.name || `Chapter ${c.index || ""}`,
@@ -582,40 +592,77 @@ async function openBook(bookId) {
         };
       });
     } catch (e) {
+      if (requestId !== openBookRequestId) return;
       console.warn("Plex track load failed, falling back to cached tracks:", e);
-      state.tracks = (book.tracks || []).map((t) => ({ ...t, chapters: t.chapters || [] }));
-      if (state.tracks.length === 0) {
+      loadedTracks = (book.tracks || []).map((t) => ({ ...t, chapters: (t.chapters || []).map((c) => ({ ...c })) }));
+      if (loadedTracks.length === 0) {
+        const dlFallback = state.downloads[book.id];
+        if (dlFallback && dlFallback.uris && dlFallback.uris.length > 0) {
+          loadedTracks = dlFallback.uris.map((uri, i) => ({
+            name: dlFallback.uris.length === 1 ? book.title : `Track ${i + 1}`,
+            duration: 0,
+            url: toPlayableSrc(uri),
+            localUri: uri,
+            chapters: (i === 0 && dlFallback.chaptersBookId === book.id && dlFallback.chapters)
+              ? dlFallback.chapters.map((c) => ({ ...c }))
+              : [],
+          }));
+        }
+      }
+      if (loadedTracks.length === 0) {
         toast("Failed to load tracks from server or cache.");
         return;
       }
     }
   } else {
-    state.tracks = (book.tracks || []).map((t) => ({ ...t, chapters: t.chapters || [] }));
+    loadedTracks = (book.tracks || []).map((t) => ({ ...t, chapters: (t.chapters || []).map((c) => ({ ...c })) }));
   }
 
-  if (state.tracks.length === 0) {
+  if (requestId !== openBookRequestId) return;
+
+  if (loadedTracks.length === 0) {
     toast("No tracks found for this book");
     return;
   }
 
   const dl = state.downloads[book.id];
-  if (dl && dl.uris && dl.uris.length === state.tracks.length) {
-    state.tracks.forEach((t, i) => { t.url = toPlayableSrc(dl.uris[i]); t.localUri = dl.uris[i]; });
-    if (dl.chapters && dl.chapters.length > 0) {
-      state.tracks[0].chapters = dl.chapters;
+  if (dl && dl.uris && dl.uris.length === loadedTracks.length) {
+    loadedTracks.forEach((t, i) => { t.url = toPlayableSrc(dl.uris[i]); t.localUri = dl.uris[i]; });
+    if (loadedTracks[0].chapters && loadedTracks[0].chapters.length > 0) {
+      // Fresh chapters from Plex are authoritative; also heal any previously misattributed cached chapters
+      if (dl.chaptersBookId !== book.id || !dl.chapters || dl.chapters.length === 0) {
+        dl.chapters = loadedTracks[0].chapters.map((c) => ({ ...c }));
+        dl.chaptersBookId = book.id;
+        saveDownloads();
+      }
+    } else if (dl.chapters && dl.chapters.length > 0 && dl.chaptersBookId === book.id) {
+      loadedTracks[0].chapters = dl.chapters.map((c) => ({ ...c }));
     }
   }
 
   // Parse chapters from file or stream URL if not already present
-  if (state.tracks[0] && (!state.tracks[0].chapters || state.tracks[0].chapters.length === 0)) {
-    const chapterSource = state.tracks[0].file || state.tracks[0].url;
+  if (loadedTracks[0] && (!loadedTracks[0].chapters || loadedTracks[0].chapters.length === 0)) {
+    const chapterSource = loadedTracks[0].file || loadedTracks[0].url;
     if (chapterSource) {
       try {
-        const parsed = await ChapterParser.parseChapters(chapterSource);
+        let parsed = await ChapterParser.parseChapters(chapterSource);
+        if (requestId !== openBookRequestId) return;
+        if ((!parsed || parsed.length === 0) && loadedTracks[0].localUri) {
+          const resp = await fetch(chapterSource);
+          const blob = await resp.blob();
+          if (requestId !== openBookRequestId) return;
+          parsed = await ChapterParser.parseChapters(blob);
+          if (requestId !== openBookRequestId) return;
+        }
         if (parsed && parsed.length > 0) {
-          state.tracks[0].chapters = parsed.map((c) => ({ name: c.title, startOffset: c.startTime }));
+          loadedTracks[0].chapters = parsed.map((c) => ({ name: c.title, startOffset: c.startTime }));
+          if (dl && dl.uris && dl.uris.length === loadedTracks.length) {
+            dl.chapters = loadedTracks[0].chapters.map((c) => ({ ...c }));
+            dl.chaptersBookId = book.id;
+            saveDownloads();
+          }
           if (book.tracks && book.tracks[0]) {
-            book.tracks[0].chapters = state.tracks[0].chapters;
+            book.tracks[0].chapters = loadedTracks[0].chapters;
           }
           if (book.source === "local") {
             saveLibrary();
@@ -626,6 +673,22 @@ async function openBook(bookId) {
       }
     }
   }
+
+  if (requestId !== openBookRequestId) return;
+
+  state.tracks = loadedTracks;
+
+  try {
+    localStorage.setItem("plexbook_last_played_book_data", JSON.stringify({
+      id: book.id,
+      title: book.title,
+      author: book.author,
+      source: book.source,
+      thumb: book.thumb,
+      ratingKey: book.ratingKey,
+      tracks: loadedTracks.map((t) => ({ name: t.name, duration: t.duration, url: t.url, container: t.container, chapters: t.chapters || [] }))
+    }));
+  } catch (e) {}
 
   $("libraryView").hidden = true;
   $("playerView").hidden = false;
@@ -686,7 +749,10 @@ async function openBook(bookId) {
   const downloadBtn = $("downloadBookBtn");
   if (downloadBtn) {
     const alreadyDownloaded = !!(state.downloads[book.id] && state.downloads[book.id].uris);
+    const isDownloading = activeDownloads.has(book.id);
     downloadBtn.hidden = !(book.source === "plex" && isNative()) || alreadyDownloaded;
+    downloadBtn.disabled = isDownloading;
+    downloadBtn.textContent = isDownloading ? "Downloading…" : "⬇ Download";
   }
 
   const currentTrack = state.tracks[trackIdx];
@@ -716,39 +782,57 @@ async function downloadCurrentBook() {
     toast("Filesystem plugin not available.");
     return;
   }
+  if (activeDownloads.has(book.id)) return;
 
-  const btn = $("downloadBookBtn");
-  if (btn) btn.disabled = true;
-
-  const folder = "audiobooks/" + safeFilename(book.title);
-  try {
-    await Filesystem.mkdir({
-      path: folder,
-      directory: "DATA",
-      recursive: true,
-    });
-  } catch (err) {
-    console.log("Folder already exists or mkdir info:", err);
+  // Snapshot book metadata, tracks, and chapters before any async operations
+  // so navigating to another book mid-download cannot cross-contaminate state.
+  const bookId = book.id;
+  const bookTitle = book.title;
+  const bookTracks = state.tracks.map((t) => ({
+    ...t,
+    chapters: (t.chapters || []).map((c) => ({ ...c })),
+  }));
+  if (bookTracks.length === 0) {
+    toast("No tracks to download.");
+    return;
   }
 
-  const uris = [];
+  const isStillActiveBook = () => !!(state.currentBook && state.currentBook.id === bookId);
+  const btn = $("downloadBookBtn");
+  if (btn && isStillActiveBook()) btn.disabled = true;
+
+  activeDownloads.add(bookId);
+
+  const folder = "audiobooks/" + safeFilename(bookTitle);
   let progressListener;
+  const uris = [];
+
   try {
+    try {
+      await Filesystem.mkdir({
+        path: folder,
+        directory: "DATA",
+        recursive: true,
+      });
+    } catch (err) {
+      console.log("Folder already exists or mkdir info:", err);
+    }
+
     progressListener = await Filesystem.addListener("progress", (event) => {
-      if (event && event.contentLength) {
+      if (event && event.contentLength && btn && isStillActiveBook()) {
         const pct = Math.round((event.bytes / event.contentLength) * 100);
-        if (btn) btn.textContent = `Downloading… ${pct}%`;
+        btn.textContent = `Downloading… ${pct}%`;
       }
     });
 
-    for (let i = 0; i < state.tracks.length; i++) {
-      const track = state.tracks[i];
+    for (let i = 0; i < bookTracks.length; i++) {
+      const track = bookTracks[i];
       const ext = extFor(track.url, track.container);
-      const filename = state.tracks.length === 1
-        ? safeFilename(book.title) + ext
+      const filename = bookTracks.length === 1
+        ? safeFilename(bookTitle) + ext
         : String(i + 1).padStart(3, "0") + " - " + safeFilename(track.name) + ext;
       const path = folder + "/" + filename;
-      if (btn) btn.textContent = `Downloading ${i + 1}/${state.tracks.length}…`;
+      if (btn && isStillActiveBook()) btn.textContent = `Downloading ${i + 1}/${bookTracks.length}…`;
       const result = await Filesystem.downloadFile({
         url: track.url,
         path,
@@ -758,54 +842,79 @@ async function downloadCurrentBook() {
       });
       uris.push(result.path);
     }
+
+    if (progressListener) {
+      progressListener.remove();
+      progressListener = null;
+    }
+
+    let parsedChapters = (bookTracks[0] && bookTracks[0].chapters && bookTracks[0].chapters.length > 0)
+      ? bookTracks[0].chapters
+      : [];
+
+    if (parsedChapters.length === 0) {
+      try {
+        if (btn && isStillActiveBook()) btn.textContent = "Parsing chapters…";
+        let parsed = await ChapterParser.parseChapters(toPlayableSrc(uris[0]));
+        if (!parsed || parsed.length === 0) {
+          const resp = await fetch(toPlayableSrc(uris[0]));
+          const blob = await resp.blob();
+          parsed = await ChapterParser.parseChapters(blob);
+        }
+        parsedChapters = (parsed || []).map((c) => ({ name: c.title, startOffset: c.startTime }));
+      } catch (e) {
+        console.warn("Chapter parse failed:", e);
+      }
+    }
+
+    state.downloads[bookId] = {
+      uris,
+      chapters: parsedChapters,
+      chaptersBookId: bookId,
+    };
+    saveDownloads();
+
+    if (isStillActiveBook()) {
+      const wasPlaying = state.playing;
+      saveCurrentPosition();
+      state.tracks.forEach((t, i) => {
+        if (uris[i]) {
+          t.url = toPlayableSrc(uris[i]);
+          t.localUri = uris[i];
+        }
+      });
+      if (parsedChapters.length > 0 && state.tracks[0]) {
+        state.tracks[0].chapters = parsedChapters.map((c) => ({ ...c }));
+      }
+      buildChapters();
+      populateChapters();
+
+      if (btn) { btn.hidden = true; btn.disabled = false; btn.textContent = "⬇ Download"; }
+
+      // Re-run openBook to correctly render the UI updates (badge click listeners, local source)
+      await openBook(bookId);
+      if (wasPlaying && isStillActiveBook()) {
+        if (isNative()) {
+          updateNativeMediaSession("play");
+        } else if (state.audio) {
+          state.playing = true;
+          state.audio.play().catch(() => {});
+          updatePlayButton();
+        }
+      }
+    } else {
+      renderLibrary();
+    }
+
+    toast(`Downloaded "${bookTitle}"` + (parsedChapters.length > 0 ? ` (${parsedChapters.length} chapters)` : ""));
   } catch (e) {
     console.error("Download failed:", e);
     toast("Download failed: " + (e.message || e));
-    if (btn) { btn.disabled = false; btn.textContent = "⬇ Download"; }
+    if (btn && isStillActiveBook()) { btn.disabled = false; btn.textContent = "⬇ Download"; }
+  } finally {
     if (progressListener) progressListener.remove();
-    return;
+    activeDownloads.delete(bookId);
   }
-  if (progressListener) progressListener.remove();
-
-  let parsedChapters = (state.tracks[0] && state.tracks[0].chapters && state.tracks[0].chapters.length > 0)
-    ? state.tracks[0].chapters
-    : [];
-
-  if (parsedChapters.length === 0) {
-    try {
-      if (btn) btn.textContent = "Parsing chapters…";
-      const resp = await fetch(toPlayableSrc(uris[0]));
-      const blob = await resp.blob();
-      const parsed = await ChapterParser.parseChapters(blob);
-      parsedChapters = parsed.map((c) => ({ name: c.title, startOffset: c.startTime }));
-    } catch (e) {
-      console.warn("Chapter parse failed:", e);
-    }
-  }
-
-  state.downloads[book.id] = { uris, chapters: parsedChapters };
-  saveDownloads();
-
-  state.tracks.forEach((t, i) => { t.url = toPlayableSrc(uris[i]); t.localUri = uris[i]; });
-  if (parsedChapters.length > 0) state.tracks[0].chapters = parsedChapters;
-  buildChapters();
-  populateChapters();
-
-  const curTime = state.audio ? state.audio.currentTime : 0;
-  const wasPlaying = state.playing;
-  loadTrack(state.currentTrackIndex, curTime);
-  if (wasPlaying) {
-    state.playing = true;
-    if (state.audio) state.audio.play().catch(() => {});
-    updatePlayButton();
-  }
-
-  if (btn) { btn.hidden = true; btn.disabled = false; btn.textContent = "⬇ Download"; }
-
-  // Re-run openBook to correctly render the UI updates (badge click listeners, etc.)
-  openBook(book.id);
-
-  toast(`Downloaded "${book.title}"` + (parsedChapters.length > 0 ? ` (${parsedChapters.length} chapters)` : ""));
 }
 
 async function deleteDownloadedBook(bookId) {
@@ -848,7 +957,9 @@ async function deleteDownloadedBook(bookId) {
   toast("Downloaded files deleted.");
 
   // Re-open the book to trigger streaming fallback and UI updates
-  openBook(bookId);
+  if (state.currentBook && state.currentBook.id === bookId) {
+    openBook(bookId);
+  }
 }
 
 function buildChapters() {
