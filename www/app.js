@@ -1,6 +1,6 @@
 const POSITION_SAVE_INTERVAL = 10000;
 const ARTICLES = /^(the|a|an)\s+/i;
-const APP_VERSION = "1.4.1";
+const APP_VERSION = "1.4.2";
 
 const state = {
   library: [],
@@ -175,6 +175,7 @@ function updateNativeMediaSession(action, data) {
       const ms = window.Capacitor.Plugins.MediaSession;
       if (action === "load" && data) {
         ms.loadMedia({
+          mediaId: data.mediaId || "",
           url: data.url,
           title: data.title || "PlexBook",
           artist: data.artist || "",
@@ -1316,6 +1317,7 @@ function loadTrack(index, startTime = 0) {
     updateTimeAndProgressBar();
 
     updateNativeMediaSession("load", {
+      mediaId: state.currentBook ? state.currentBook.id : "",
       url: trackUrl,
       title: state.currentBook ? state.currentBook.title : "PlexBook",
       artist: state.currentBook ? state.currentBook.author : "",

@@ -3,9 +3,12 @@ package com.chrisclark.plexbook;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
@@ -28,19 +31,34 @@ import androidx.media3.session.MediaLibraryService;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.SessionCommand;
 import androidx.media3.session.SessionCommands;
+import androidx.media3.session.SessionError;
 import androidx.media3.session.SessionResult;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.List;
 
 @UnstableApi
 public class PlaybackService extends MediaLibraryService {
     public static final String ACTION_REWIND_30 = "ACTION_REWIND_30";
     public static final String ACTION_FORWARD_30 = "ACTION_FORWARD_30";
     private static final String ROOT_ID = "root";
+    private static final String CONTINUE_LISTENING_ID = "continue_listening";
+    private static final String DEFAULT_BOOK_MEDIA_ID = "current_book";
+
+    private static final String PREFS_NAME = "PlexBookPlaybackState";
+    private static final String KEY_MEDIA_ID = "media_id";
+    private static final String KEY_URL = "url";
+    private static final String KEY_TITLE = "title";
+    private static final String KEY_ARTIST = "artist";
+    private static final String KEY_CHAPTER = "chapter";
+    private static final String KEY_ARTWORK_URL = "artwork_url";
+    private static final String KEY_POSITION_MS = "position_ms";
+    private static final String KEY_SPEED = "speed";
 
     private MediaLibrarySession mediaLibrarySession = null;
     private ExoPlayer player = null;
@@ -74,6 +92,184 @@ public class PlaybackService extends MediaLibraryService {
 
     public static float[] getFftFrequencies() {
         return CustomAudioProcessor.getFrequencies();
+    }
+
+    public static void saveLastPlaybackState(
+        Context context,
+        @Nullable String mediaId,
+        @Nullable String url,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String chapter,
+        @Nullable String artworkUrl,
+        long positionMs) {
+        if (context == null || TextUtils.isEmpty(url)) return;
+        String safeMediaId = !TextUtils.isEmpty(mediaId) ? mediaId : DEFAULT_BOOK_MEDIA_ID;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit()
+            .putString(KEY_MEDIA_ID, safeMediaId)
+            .putString(KEY_URL, url)
+            .putString(KEY_TITLE, title != null ? title : "PlexBook")
+            .putString(KEY_ARTIST, artist != null ? artist : "")
+            .putString(KEY_CHAPTER, chapter != null ? chapter : "")
+            .putString(KEY_ARTWORK_URL, artworkUrl != null ? artworkUrl : "")
+            .putLong(KEY_POSITION_MS, Math.max(0L, positionMs))
+            .apply();
+    }
+
+    public static void saveLastMetadata(
+        Context context,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String chapter,
+        @Nullable String artworkUrl) {
+        if (context == null) return;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        if (title != null) editor.putString(KEY_TITLE, title);
+        if (artist != null) editor.putString(KEY_ARTIST, artist);
+        if (chapter != null) editor.putString(KEY_CHAPTER, chapter);
+        if (artworkUrl != null) editor.putString(KEY_ARTWORK_URL, artworkUrl);
+        editor.apply();
+    }
+
+    public static void saveLastPosition(Context context, long positionMs) {
+        if (context == null || positionMs < 0L) return;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putLong(KEY_POSITION_MS, positionMs).apply();
+    }
+
+    public static void saveLastSpeed(Context context, float speed) {
+        if (context == null || speed <= 0f) return;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putFloat(KEY_SPEED, speed).apply();
+    }
+
+    public static long loadLastPositionMs(Context context) {
+        if (context == null) return 0L;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        return Math.max(0L, prefs.getLong(KEY_POSITION_MS, 0L));
+    }
+
+    public static float loadLastSpeed(Context context) {
+        if (context == null) return 1.0f;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        float speed = prefs.getFloat(KEY_SPEED, 1.0f);
+        return speed > 0f ? speed : 1.0f;
+    }
+
+    @Nullable
+    public static String loadLastMediaUrl(Context context) {
+        if (context == null) return null;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        return prefs.getString(KEY_URL, null);
+    }
+
+    @Nullable
+    public static MediaItem loadLastMediaItem(Context context) {
+        if (context == null) return null;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String url = prefs.getString(KEY_URL, null);
+        if (TextUtils.isEmpty(url)) return null;
+
+        try {
+            Uri uri = Uri.parse(url);
+            if ("file".equals(uri.getScheme())) {
+                String path = uri.getPath();
+                if (TextUtils.isEmpty(path) || !new File(path).exists()) {
+                    return null;
+                }
+            }
+            String mediaId = prefs.getString(KEY_MEDIA_ID, DEFAULT_BOOK_MEDIA_ID);
+            if (TextUtils.isEmpty(mediaId)) mediaId = DEFAULT_BOOK_MEDIA_ID;
+            String title = prefs.getString(KEY_TITLE, "PlexBook");
+            String artist = prefs.getString(KEY_ARTIST, "");
+            String chapter = prefs.getString(KEY_CHAPTER, "");
+            String artworkUrl = prefs.getString(KEY_ARTWORK_URL, "");
+
+            MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
+                .setTitle(title)
+                .setArtist(artist)
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK);
+
+            if (!TextUtils.isEmpty(chapter)) {
+                metaBuilder.setSubtitle(chapter);
+                metaBuilder.setAlbumTitle(chapter);
+                metaBuilder.setDisplayTitle(title + " • " + chapter);
+            }
+            if (!TextUtils.isEmpty(artworkUrl)) {
+                try {
+                    metaBuilder.setArtworkUri(Uri.parse(artworkUrl));
+                } catch (Exception ignored) {}
+            }
+
+            return new MediaItem.Builder()
+                .setMediaId(mediaId)
+                .setUri(uri)
+                .setMediaMetadata(metaBuilder.build())
+                .build();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private MediaItem buildRootItem() {
+        return new MediaItem.Builder()
+            .setMediaId(ROOT_ID)
+            .setMediaMetadata(new MediaMetadata.Builder()
+                .setTitle("PlexBook Library")
+                .setIsBrowsable(true)
+                .setIsPlayable(false)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                .build())
+            .build();
+    }
+
+    private MediaItem buildContinueListeningItem() {
+        return new MediaItem.Builder()
+            .setMediaId(CONTINUE_LISTENING_ID)
+            .setMediaMetadata(new MediaMetadata.Builder()
+                .setTitle("Continue Listening")
+                .setIsBrowsable(true)
+                .setIsPlayable(false)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_AUDIO_BOOKS)
+                .build())
+            .build();
+    }
+
+    private MediaItem ensureValidLibraryItem(MediaItem item) {
+        String mediaId = !TextUtils.isEmpty(item.mediaId) ? item.mediaId : DEFAULT_BOOK_MEDIA_ID;
+        MediaMetadata meta = item.mediaMetadata;
+        boolean needsMetadataFix = meta.isBrowsable == null || meta.isPlayable == null;
+        if (!needsMetadataFix && mediaId.equals(item.mediaId)) {
+            return item;
+        }
+        MediaMetadata.Builder metaBuilder = meta.buildUpon();
+        if (meta.isBrowsable == null) metaBuilder.setIsBrowsable(false);
+        if (meta.isPlayable == null) metaBuilder.setIsPlayable(true);
+        if (meta.mediaType == null) metaBuilder.setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK);
+        return item.buildUpon()
+            .setMediaId(mediaId)
+            .setMediaMetadata(metaBuilder.build())
+            .build();
+    }
+
+    @Nullable
+    private MediaItem getCurrentOrPersistedMediaItem() {
+        if (player != null && player.getCurrentMediaItem() != null) {
+            return ensureValidLibraryItem(player.getCurrentMediaItem());
+        }
+        return loadLastMediaItem(this);
+    }
+
+    private void notifyBrowseTreeChanged() {
+        if (mediaLibrarySession != null) {
+            int count = getCurrentOrPersistedMediaItem() != null ? 1 : 0;
+            mediaLibrarySession.notifyChildrenChanged(CONTINUE_LISTENING_ID, count, null);
+            mediaLibrarySession.notifyChildrenChanged(ROOT_ID, 1, null);
+        }
     }
 
     public static class CustomAudioProcessor extends BaseAudioProcessor {
@@ -184,6 +380,29 @@ public class PlaybackService extends MediaLibraryService {
                     startFftTimer();
                 } else {
                     stopFftTimer();
+                    if (player != null && player.getCurrentMediaItem() != null) {
+                        saveLastPosition(PlaybackService.this, player.getCurrentPosition());
+                    }
+                }
+            }
+
+            @Override
+            public void onMediaItemTransition(@Nullable MediaItem mediaItem, int reason) {
+                notifyBrowseTreeChanged();
+            }
+
+            @Override
+            public void onMediaMetadataChanged(MediaMetadata mediaMetadata) {
+                notifyBrowseTreeChanged();
+            }
+
+            @Override
+            public void onPositionDiscontinuity(
+                Player.PositionInfo oldPosition,
+                Player.PositionInfo newPosition,
+                int reason) {
+                if (player != null && player.getCurrentMediaItem() != null && newPosition.positionMs > 0) {
+                    saveLastPosition(PlaybackService.this, newPosition.positionMs);
                 }
             }
         });
@@ -212,39 +431,125 @@ public class PlaybackService extends MediaLibraryService {
 
         mediaLibrarySession = new MediaLibrarySession.Builder(this, player, new MediaLibrarySession.Callback() {
             @Override
-            public MediaSession.ConnectionResult onConnect(
+            public ListenableFuture<MediaSession.ConnectionResult> onConnectAsync(
                 MediaSession session,
                 MediaSession.ControllerInfo controller) {
-                MediaSession.ConnectionResult defaultResult =
-                    MediaLibrarySession.Callback.super.onConnect(session, controller);
+                SessionCommands sessionCommands =
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                        .buildUpon()
+                        .add(customRewind)
+                        .add(customForward)
+                        .build();
 
-                SessionCommands sessionCommands = defaultResult.availableSessionCommands
-                    .buildUpon()
-                    .add(customRewind)
-                    .add(customForward)
-                    .build();
+                Player.Commands playerCommands =
+                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS;
 
-                Player.Commands playerCommands = new Player.Commands.Builder()
-                    .addAllCommands()
-                    .build();
-
-                return MediaSession.ConnectionResult.accept(sessionCommands, playerCommands);
+                return Futures.immediateFuture(
+                    new MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                        .setAvailableSessionCommands(sessionCommands)
+                        .setAvailablePlayerCommands(playerCommands)
+                        .build());
             }
 
             @Override
             public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onPlaybackResumption(
                 MediaSession session,
-                MediaSession.ControllerInfo controller) {
+                MediaSession.ControllerInfo controller,
+                boolean isForPlayback) {
                 Player p = session.getPlayer();
                 if (p != null && p.getCurrentMediaItem() != null) {
-                    MediaSession.MediaItemsWithStartPosition items = new MediaSession.MediaItemsWithStartPosition(
-                        ImmutableList.of(p.getCurrentMediaItem()),
-                        p.getCurrentMediaItemIndex(),
-                        p.getCurrentPosition()
-                    );
-                    return Futures.immediateFuture(items);
+                    MediaItem current = ensureValidLibraryItem(p.getCurrentMediaItem());
+                    long posMs = p.getCurrentPosition();
+                    return Futures.immediateFuture(
+                        new MediaSession.MediaItemsWithStartPosition(
+                            ImmutableList.of(current),
+                            0,
+                            posMs));
                 }
-                return MediaLibrarySession.Callback.super.onPlaybackResumption(session, controller);
+
+                MediaItem saved = loadLastMediaItem(PlaybackService.this);
+                if (saved != null) {
+                    long savedPosMs = loadLastPositionMs(PlaybackService.this);
+                    if (isForPlayback && p != null) {
+                        float speed = loadLastSpeed(PlaybackService.this);
+                        if (speed > 0f && speed != 1.0f) {
+                            p.setPlaybackSpeed(speed);
+                        }
+                    }
+                    return Futures.immediateFuture(
+                        new MediaSession.MediaItemsWithStartPosition(
+                            ImmutableList.of(saved),
+                            0,
+                            savedPosMs));
+                }
+
+                return Futures.immediateFailedFuture(
+                    new UnsupportedOperationException("No recent audiobook available to resume"));
+            }
+
+            @Override
+            public ListenableFuture<List<MediaItem>> onAddMediaItems(
+                MediaSession mediaSession,
+                MediaSession.ControllerInfo controller,
+                List<MediaItem> mediaItems) {
+                List<MediaItem> resolved = new ArrayList<>(mediaItems.size());
+                MediaItem available = getCurrentOrPersistedMediaItem();
+                for (MediaItem item : mediaItems) {
+                    if (item.localConfiguration != null) {
+                        resolved.add(ensureValidLibraryItem(item));
+                    } else if (available != null
+                        && (TextUtils.isEmpty(item.mediaId)
+                            || item.mediaId.equals(available.mediaId)
+                            || DEFAULT_BOOK_MEDIA_ID.equals(item.mediaId))) {
+                        resolved.add(available);
+                    } else {
+                        resolved.add(item);
+                    }
+                }
+                return Futures.immediateFuture(resolved);
+            }
+
+            @Override
+            public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onSetMediaItems(
+                MediaSession mediaSession,
+                MediaSession.ControllerInfo controller,
+                List<MediaItem> mediaItems,
+                int startIndex,
+                long startPositionMs) {
+                boolean hasUnresolvedItem = false;
+                for (MediaItem item : mediaItems) {
+                    if (item.localConfiguration == null) {
+                        hasUnresolvedItem = true;
+                        break;
+                    }
+                }
+                if (!hasUnresolvedItem) {
+                    List<MediaItem> valid = new ArrayList<>(mediaItems.size());
+                    for (MediaItem item : mediaItems) {
+                        valid.add(ensureValidLibraryItem(item));
+                    }
+                    return Futures.immediateFuture(
+                        new MediaSession.MediaItemsWithStartPosition(valid, startIndex, startPositionMs));
+                }
+
+                MediaItem available = getCurrentOrPersistedMediaItem();
+                if (available == null) {
+                    return Futures.immediateFailedFuture(
+                        new UnsupportedOperationException("No audiobook available to play"));
+                }
+
+                long resolvedPosMs = startPositionMs;
+                if (resolvedPosMs == C.TIME_UNSET || resolvedPosMs <= 0L) {
+                    long livePos = (player != null && player.getCurrentMediaItem() != null)
+                        ? player.getCurrentPosition()
+                        : 0L;
+                    resolvedPosMs = livePos > 0L ? livePos : loadLastPositionMs(PlaybackService.this);
+                }
+                return Futures.immediateFuture(
+                    new MediaSession.MediaItemsWithStartPosition(
+                        ImmutableList.of(available),
+                        0,
+                        resolvedPosMs));
             }
 
             @Override
@@ -252,18 +557,25 @@ public class PlaybackService extends MediaLibraryService {
                 MediaLibrarySession session,
                 MediaSession.ControllerInfo browser,
                 @Nullable LibraryParams params) {
-                MediaMetadata metadata = new MediaMetadata.Builder()
-                    .setTitle("PlexBook Library")
-                    .setIsBrowsable(true)
-                    .setIsPlayable(false)
-                    .build();
+                return Futures.immediateFuture(LibraryResult.ofItem(buildRootItem(), params));
+            }
 
-                MediaItem rootItem = new MediaItem.Builder()
-                    .setMediaId(ROOT_ID)
-                    .setMediaMetadata(metadata)
-                    .build();
-
-                return Futures.immediateFuture(LibraryResult.ofItem(rootItem, params));
+            @Override
+            public ListenableFuture<LibraryResult<MediaItem>> onGetItem(
+                MediaLibrarySession session,
+                MediaSession.ControllerInfo browser,
+                String mediaId) {
+                if (ROOT_ID.equals(mediaId)) {
+                    return Futures.immediateFuture(LibraryResult.ofItem(buildRootItem(), null));
+                }
+                if (CONTINUE_LISTENING_ID.equals(mediaId)) {
+                    return Futures.immediateFuture(LibraryResult.ofItem(buildContinueListeningItem(), null));
+                }
+                MediaItem item = getCurrentOrPersistedMediaItem();
+                if (item != null && item.mediaId.equals(mediaId)) {
+                    return Futures.immediateFuture(LibraryResult.ofItem(item, null));
+                }
+                return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE));
             }
 
             @Override
@@ -274,8 +586,17 @@ public class PlaybackService extends MediaLibraryService {
                 int page,
                 int pageSize,
                 @Nullable LibraryParams params) {
-                if (ROOT_ID.equals(parentId) && player != null && player.getCurrentMediaItem() != null) {
-                    return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(player.getCurrentMediaItem()), params));
+                if (ROOT_ID.equals(parentId)) {
+                    return Futures.immediateFuture(
+                        LibraryResult.ofItemList(ImmutableList.of(buildContinueListeningItem()), params));
+                }
+                if (CONTINUE_LISTENING_ID.equals(parentId)) {
+                    MediaItem item = getCurrentOrPersistedMediaItem();
+                    if (item != null) {
+                        return Futures.immediateFuture(
+                            LibraryResult.ofItemList(ImmutableList.of(item), params));
+                    }
+                    return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params));
                 }
                 return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params));
             }
@@ -300,17 +621,36 @@ public class PlaybackService extends MediaLibraryService {
         .setMediaButtonPreferences(ImmutableList.of(rewindButton, forwardButton))
         .setCustomLayout(ImmutableList.of(rewindButton, forwardButton))
         .build();
+
+        // Restore last played audiobook (paused) on cold service start so Android Auto's
+        // dashboard widget and Now Playing card populate immediately even if the phone UI isn't open.
+        MediaItem restored = loadLastMediaItem(this);
+        if (restored != null) {
+            long savedPosMs = loadLastPositionMs(this);
+            float savedSpeed = loadLastSpeed(this);
+            player.setMediaItem(restored, savedPosMs);
+            if (savedSpeed > 0f && savedSpeed != 1.0f) {
+                player.setPlaybackSpeed(savedSpeed);
+            }
+            player.prepare();
+        }
     }
 
     @Override
     public void onTaskRemoved(@Nullable Intent rootIntent) {
-        // Keep foreground service persistent
+        if (player != null && player.getCurrentMediaItem() != null) {
+            saveLastPosition(this, player.getCurrentPosition());
+        }
+        // Keep foreground service persistent when playing
     }
 
     @Override
     public void onDestroy() {
         stopFftTimer();
         if (player != null) {
+            if (player.getCurrentMediaItem() != null) {
+                saveLastPosition(this, player.getCurrentPosition());
+            }
             player.release();
             player = null;
         }

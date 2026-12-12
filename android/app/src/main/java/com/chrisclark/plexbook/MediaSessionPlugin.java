@@ -3,6 +3,7 @@ package com.chrisclark.plexbook;
 import android.content.ComponentName;
 import android.content.Context;
 import android.net.Uri;
+import android.text.TextUtils;
 import android.view.Window;
 import androidx.annotation.Nullable;
 import androidx.core.view.WindowCompat;
@@ -10,6 +11,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.SessionToken;
 import com.getcapacitor.JSArray;
@@ -21,6 +23,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 
+@UnstableApi
 @CapacitorPlugin(name = "MediaSession")
 public class MediaSessionPlugin extends Plugin {
 
@@ -28,6 +31,7 @@ public class MediaSessionPlugin extends Plugin {
     private MediaController mediaController;
     private ListenableFuture<MediaController> controllerFuture;
     private long lastRequestedPositionMs = 0L;
+    private String lastLoadedMediaUrl = null;
 
     public static void emitFrequencyData(float[] freqs) {
         if (instance != null && freqs != null) {
@@ -217,10 +221,15 @@ public class MediaSessionPlugin extends Plugin {
         String chapter = call.getString("chapter");
         String artworkUrl = call.getString("artworkUrl");
 
+        PlaybackService.saveLastMetadata(getContext(), title, artist, chapter, artworkUrl);
+
         executeWhenControllerReady(() -> {
             if (mediaController != null && mediaController.getCurrentMediaItem() != null) {
                 MediaItem currentItem = mediaController.getCurrentMediaItem();
-                MediaMetadata.Builder metaBuilder = currentItem.mediaMetadata.buildUpon();
+                MediaMetadata.Builder metaBuilder = currentItem.mediaMetadata.buildUpon()
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK);
 
                 if (title != null) metaBuilder.setTitle(title);
                 if (artist != null) metaBuilder.setArtist(artist);
@@ -237,16 +246,34 @@ public class MediaSessionPlugin extends Plugin {
                     } catch (Exception e) {}
                 }
 
-                long curPos = mediaController.getCurrentPosition();
-                boolean isPlaying = mediaController.isPlaying();
+                MediaItem.Builder itemBuilder = currentItem.buildUpon()
+                    .setMediaMetadata(metaBuilder.build());
 
-                MediaItem newItem = currentItem.buildUpon()
-                    .setMediaMetadata(metaBuilder.build())
-                    .build();
+                if (TextUtils.isEmpty(currentItem.mediaId)) {
+                    itemBuilder.setMediaId("current_book");
+                }
+                if (currentItem.localConfiguration == null) {
+                    String fallbackUrl = !TextUtils.isEmpty(lastLoadedMediaUrl)
+                        ? lastLoadedMediaUrl
+                        : PlaybackService.loadLastMediaUrl(getContext());
+                    if (!TextUtils.isEmpty(fallbackUrl)) {
+                        try {
+                            itemBuilder.setUri(Uri.parse(fallbackUrl));
+                        } catch (Exception ignored) {}
+                    }
+                }
 
-                mediaController.setMediaItem(newItem, curPos);
-                if (isPlaying) {
-                    mediaController.play();
+                MediaItem newItem = itemBuilder.build();
+                int currentIndex = mediaController.getCurrentMediaItemIndex();
+                if (currentIndex >= 0) {
+                    mediaController.replaceMediaItem(currentIndex, newItem);
+                } else {
+                    long curPos = mediaController.getCurrentPosition();
+                    boolean isPlaying = mediaController.isPlaying();
+                    mediaController.setMediaItem(newItem, curPos);
+                    if (isPlaying) {
+                        mediaController.play();
+                    }
                 }
                 call.resolve();
             } else {
@@ -258,6 +285,7 @@ public class MediaSessionPlugin extends Plugin {
     @PluginMethod
     public void loadMedia(PluginCall call) {
         String url = call.getString("url");
+        String mediaIdArg = call.getString("mediaId");
         String title = call.getString("title", "Unknown Title");
         String artist = call.getString("artist", "Unknown Artist");
         String chapter = call.getString("chapter", "");
@@ -275,15 +303,32 @@ public class MediaSessionPlugin extends Plugin {
         }
 
         final String finalMediaUrl = resolveMediaUri(url);
+        final String mediaId = !TextUtils.isEmpty(mediaIdArg)
+            ? mediaIdArg
+            : (!TextUtils.isEmpty(title) ? "book-" + title.hashCode() : "current_book");
         final long startPositionMs = position != null ? position : 0L;
         lastRequestedPositionMs = startPositionMs;
+        lastLoadedMediaUrl = finalMediaUrl;
+
+        PlaybackService.saveLastPlaybackState(
+            getContext(),
+            mediaId,
+            finalMediaUrl,
+            title,
+            artist,
+            chapter,
+            artworkUrl,
+            startPositionMs
+        );
 
         executeWhenControllerReady(() -> {
             if (mediaController != null) {
                 MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
                     .setTitle(title)
                     .setArtist(artist)
-                    .setIsPlayable(true);
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK);
 
                 if (chapter != null && !chapter.isEmpty()) {
                     metaBuilder.setSubtitle(chapter);
@@ -301,6 +346,7 @@ public class MediaSessionPlugin extends Plugin {
 
                 try {
                     MediaItem mediaItem = new MediaItem.Builder()
+                        .setMediaId(mediaId)
                         .setUri(Uri.parse(finalMediaUrl))
                         .setMediaMetadata(metaBuilder.build())
                         .build();
@@ -337,6 +383,7 @@ public class MediaSessionPlugin extends Plugin {
         executeWhenControllerReady(() -> {
             if (mediaController != null) {
                 mediaController.pause();
+                PlaybackService.saveLastPosition(getContext(), mediaController.getCurrentPosition());
                 call.resolve();
             } else {
                 call.reject("Media controller failed to connect");
@@ -353,6 +400,7 @@ public class MediaSessionPlugin extends Plugin {
         }
 
         lastRequestedPositionMs = position;
+        PlaybackService.saveLastPosition(getContext(), position);
 
         executeWhenControllerReady(() -> {
             if (mediaController != null) {
@@ -370,6 +418,7 @@ public class MediaSessionPlugin extends Plugin {
             if (mediaController != null) {
                 mediaController.seekBack();
                 lastRequestedPositionMs = mediaController.getCurrentPosition();
+                PlaybackService.saveLastPosition(getContext(), lastRequestedPositionMs);
                 call.resolve();
             } else {
                 call.reject("Media controller failed to connect");
@@ -383,6 +432,7 @@ public class MediaSessionPlugin extends Plugin {
             if (mediaController != null) {
                 mediaController.seekForward();
                 lastRequestedPositionMs = mediaController.getCurrentPosition();
+                PlaybackService.saveLastPosition(getContext(), lastRequestedPositionMs);
                 call.resolve();
             } else {
                 call.reject("Media controller failed to connect");
@@ -393,9 +443,11 @@ public class MediaSessionPlugin extends Plugin {
     @PluginMethod
     public void setSpeed(PluginCall call) {
         Float speed = call.getFloat("speed", 1.0f);
+        final float resolvedSpeed = speed != null ? speed : 1.0f;
+        PlaybackService.saveLastSpeed(getContext(), resolvedSpeed);
         executeWhenControllerReady(() -> {
             if (mediaController != null) {
-                mediaController.setPlaybackSpeed(speed != null ? speed : 1.0f);
+                mediaController.setPlaybackSpeed(resolvedSpeed);
                 call.resolve();
             } else {
                 call.reject("Media controller failed to connect");

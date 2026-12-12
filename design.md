@@ -117,3 +117,7 @@
     - Snapshots book metadata, tracks, and chapters in `downloadCurrentBook()` before async downloads so switching books mid-download cannot save another book's chapters under the downloaded book.
     - Added `openBookRequestId` cancellation guard and local track loading in `openBook()` to prevent concurrent book opens from cross-contaminating tracks or chapters.
     - Preserves authoritative Plex chapters when opening downloaded books and tags cached download chapters with `chaptersBookId`, automatically self-healing legacy misattributed chapter entries both online and offline.
+43. Android Auto Browse Tree, Widget & Cold-Start Resumption Fix (`v1.4.2`):
+    - Migrated `PlaybackService` from deprecated `onConnect` (which returned `SessionCommands.EMPTY` in Media3 `1.11.1`) to `onConnectAsync` with `DEFAULT_SESSION_AND_LIBRARY_COMMANDS`.
+    - Implemented `onGetItem`, `onGetChildren`, `onAddMediaItems`, `onSetMediaItems`, and 3-arg `onPlaybackResumption`, and guaranteed valid `mediaId`, `isBrowsable`, and `isPlayable` metadata across `MediaSessionPlugin` and `PlaybackService`.
+    - Registered `androidx.media3.session.MediaButtonReceiver` in `AndroidManifest.xml`, persisted last playback state in `SharedPreferences` for cold-start Android Auto widget population, and switched `updateMetadata` to `replaceMediaItem` for seamless chapter updates.
