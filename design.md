@@ -121,3 +121,7 @@
     - Migrated `PlaybackService` from deprecated `onConnect` (which returned `SessionCommands.EMPTY` in Media3 `1.11.1`) to `onConnectAsync` with `DEFAULT_SESSION_AND_LIBRARY_COMMANDS`.
     - Implemented `onGetItem`, `onGetChildren`, `onAddMediaItems`, `onSetMediaItems`, and 3-arg `onPlaybackResumption`, and guaranteed valid `mediaId`, `isBrowsable`, and `isPlayable` metadata across `MediaSessionPlugin` and `PlaybackService`.
     - Registered `androidx.media3.session.MediaButtonReceiver` in `AndroidManifest.xml`, persisted last playback state in `SharedPreferences` for cold-start Android Auto widget population, and switched `updateMetadata` to `replaceMediaItem` for seamless chapter updates.
+44. Native Android Auto Live Chapter Metadata Sync (`v1.4.3`):
+    - Added native chapter marker tracking and `SharedPreferences` JSON persistence directly inside `PlaybackService` so Android Auto automatically updates chapter text on playback boundary crossings, `-30s`/`+30s` seeks, and cold starts even when the phone screen is locked or the WebView is suspended.
+    - Updated `MediaSessionPlugin` (`loadMedia`, `updateMetadata`, `setChapters`) to pass track chapter lists and apply `MediaMetadata` updates directly on `PlaybackService`'s `ExoPlayer` via `replaceMediaItem`, preserving `localConfiguration` and populating `displayTitle`, `subtitle`, `albumTitle`, and `description`.
+    - Fixed `selectChapter()` in `app.js` to push updated chapter metadata immediately when jumping between chapters in the same audio track.

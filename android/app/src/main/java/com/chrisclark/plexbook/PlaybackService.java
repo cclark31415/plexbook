@@ -40,7 +40,11 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 @UnstableApi
 public class PlaybackService extends MediaLibraryService {
@@ -59,10 +63,30 @@ public class PlaybackService extends MediaLibraryService {
     private static final String KEY_ARTWORK_URL = "artwork_url";
     private static final String KEY_POSITION_MS = "position_ms";
     private static final String KEY_SPEED = "speed";
+    private static final String KEY_CHAPTERS_JSON = "chapters_json";
+
+    public static final class ChapterMarker {
+        public final String name;
+        public final long startMs;
+
+        public ChapterMarker(String name, long startMs) {
+            this.name = name != null ? name : "";
+            this.startMs = Math.max(0L, startMs);
+        }
+    }
+
+    private static volatile PlaybackService activeInstance = null;
 
     private MediaLibrarySession mediaLibrarySession = null;
     private ExoPlayer player = null;
     private static final CustomAudioProcessor audioProcessor = new CustomAudioProcessor();
+
+    private final List<ChapterMarker> activeChapters = new ArrayList<>();
+    private int activeChapterIndex = -1;
+    private String activeBookTitle = "PlexBook";
+    private String activeBookArtist = "";
+    private String activeArtworkUrl = "";
+    private String activeChapterName = "";
 
     private final Handler fftHandler = new Handler(Looper.getMainLooper());
     private boolean isFftRunning = false;
@@ -74,6 +98,19 @@ public class PlaybackService extends MediaLibraryService {
                 fftHandler.postDelayed(this, 16);
             } else {
                 isFftRunning = false;
+            }
+        }
+    };
+
+    private boolean isChapterTimerRunning = false;
+    private final Runnable chapterCheckRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (player != null && player.isPlaying()) {
+                syncChapterMetadataForPosition(player.getCurrentPosition(), false);
+                fftHandler.postDelayed(this, 1000);
+            } else {
+                isChapterTimerRunning = false;
             }
         }
     };
@@ -90,8 +127,202 @@ public class PlaybackService extends MediaLibraryService {
         fftHandler.removeCallbacks(fftRunnable);
     }
 
+    private void startChapterTimer() {
+        if (!isChapterTimerRunning && !activeChapters.isEmpty()) {
+            isChapterTimerRunning = true;
+            fftHandler.post(chapterCheckRunnable);
+        }
+    }
+
+    private void stopChapterTimer() {
+        isChapterTimerRunning = false;
+        fftHandler.removeCallbacks(chapterCheckRunnable);
+    }
+
     public static float[] getFftFrequencies() {
         return CustomAudioProcessor.getFrequencies();
+    }
+
+    public static MediaMetadata buildAudiobookMetadata(
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String chapter,
+        @Nullable String artworkUrl) {
+        String safeTitle = !TextUtils.isEmpty(title) ? title : "PlexBook";
+        String safeArtist = artist != null ? artist : "";
+        String safeChapter = chapter != null ? chapter : "";
+
+        MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
+            .setTitle(safeTitle)
+            .setArtist(safeArtist)
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK);
+
+        if (!TextUtils.isEmpty(safeChapter)) {
+            metaBuilder.setDisplayTitle(safeTitle + " • " + safeChapter);
+            metaBuilder.setSubtitle(safeChapter);
+            metaBuilder.setAlbumTitle(safeChapter);
+            if (!TextUtils.isEmpty(safeArtist)) {
+                metaBuilder.setDescription(safeArtist);
+            }
+        } else {
+            metaBuilder.setDisplayTitle(safeTitle);
+            if (!TextUtils.isEmpty(safeArtist)) {
+                metaBuilder.setSubtitle(safeArtist);
+            }
+        }
+
+        if (!TextUtils.isEmpty(artworkUrl)) {
+            try {
+                metaBuilder.setArtworkUri(Uri.parse(artworkUrl));
+            } catch (Exception ignored) {}
+        }
+
+        return metaBuilder.build();
+    }
+
+    public static int findChapterIndexForPosition(@Nullable List<ChapterMarker> chapters, long positionMs) {
+        if (chapters == null || chapters.isEmpty()) return -1;
+        long pos = Math.max(0L, positionMs);
+        int last = 0;
+        for (int i = 0; i < chapters.size(); i++) {
+            if (chapters.get(i).startMs <= pos + 500L) {
+                last = i;
+            } else {
+                break;
+            }
+        }
+        return last;
+    }
+
+    public static void saveLastChapters(Context context, @Nullable List<ChapterMarker> chapters) {
+        if (context == null) return;
+        JSONArray arr = new JSONArray();
+        if (chapters != null) {
+            List<ChapterMarker> sorted = new ArrayList<>(chapters);
+            Collections.sort(sorted, new Comparator<ChapterMarker>() {
+                @Override
+                public int compare(ChapterMarker a, ChapterMarker b) {
+                    return Long.compare(a.startMs, b.startMs);
+                }
+            });
+            for (ChapterMarker c : sorted) {
+                try {
+                    JSONObject obj = new JSONObject();
+                    obj.put("name", c.name);
+                    obj.put("startMs", c.startMs);
+                    arr.put(obj);
+                } catch (Exception ignored) {}
+            }
+        }
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putString(KEY_CHAPTERS_JSON, arr.toString()).apply();
+    }
+
+    public static List<ChapterMarker> loadLastChapters(Context context) {
+        List<ChapterMarker> result = new ArrayList<>();
+        if (context == null) return result;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String json = prefs.getString(KEY_CHAPTERS_JSON, null);
+        if (TextUtils.isEmpty(json)) return result;
+        try {
+            JSONArray arr = new JSONArray(json);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj != null) {
+                    String name = obj.optString("name", "");
+                    long startMs = obj.optLong("startMs", 0L);
+                    result.add(new ChapterMarker(name, startMs));
+                }
+            }
+            Collections.sort(result, new Comparator<ChapterMarker>() {
+                @Override
+                public int compare(ChapterMarker a, ChapterMarker b) {
+                    return Long.compare(a.startMs, b.startMs);
+                }
+            });
+        } catch (Exception ignored) {}
+        return result;
+    }
+
+    public static void updateActiveChapters(Context context, @Nullable List<ChapterMarker> chapters) {
+        saveLastChapters(context, chapters);
+        PlaybackService svc = activeInstance;
+        if (svc == null) return;
+        final List<ChapterMarker> copy = new ArrayList<>();
+        if (chapters != null) {
+            copy.addAll(chapters);
+            Collections.sort(copy, new Comparator<ChapterMarker>() {
+                @Override
+                public int compare(ChapterMarker a, ChapterMarker b) {
+                    return Long.compare(a.startMs, b.startMs);
+                }
+            });
+        }
+        svc.fftHandler.post(() -> svc.onActiveChaptersUpdated(copy));
+    }
+
+    public static boolean applyMetadataUpdate(
+        Context context,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String chapter,
+        @Nullable String artworkUrl,
+        @Nullable List<ChapterMarker> chapters) {
+        saveLastMetadata(context, title, artist, chapter, artworkUrl);
+        if (chapters != null) {
+            saveLastChapters(context, chapters);
+        }
+        PlaybackService svc = activeInstance;
+        if (svc == null) return false;
+        final List<ChapterMarker> chaptersCopy;
+        if (chapters != null) {
+            chaptersCopy = new ArrayList<>(chapters);
+            Collections.sort(chaptersCopy, new Comparator<ChapterMarker>() {
+                @Override
+                public int compare(ChapterMarker a, ChapterMarker b) {
+                    return Long.compare(a.startMs, b.startMs);
+                }
+            });
+        } else {
+            chaptersCopy = null;
+        }
+        svc.fftHandler.post(() -> svc.onMetadataUpdateFromApp(title, artist, chapter, artworkUrl, chaptersCopy));
+        return true;
+    }
+
+    public static void syncBookMetadataToService(
+        Context context,
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String chapter,
+        @Nullable String artworkUrl,
+        @Nullable List<ChapterMarker> chapters) {
+        PlaybackService svc = activeInstance;
+        if (svc == null) return;
+        final List<ChapterMarker> chaptersCopy = new ArrayList<>();
+        if (chapters != null) {
+            chaptersCopy.addAll(chapters);
+            Collections.sort(chaptersCopy, new Comparator<ChapterMarker>() {
+                @Override
+                public int compare(ChapterMarker a, ChapterMarker b) {
+                    return Long.compare(a.startMs, b.startMs);
+                }
+            });
+        }
+        svc.fftHandler.post(() -> {
+            if (!TextUtils.isEmpty(title)) svc.activeBookTitle = title;
+            if (artist != null) svc.activeBookArtist = artist;
+            if (chapter != null) svc.activeChapterName = chapter;
+            if (artworkUrl != null) svc.activeArtworkUrl = artworkUrl;
+            svc.activeChapters.clear();
+            svc.activeChapters.addAll(chaptersCopy);
+            svc.activeChapterIndex = -1;
+            if (svc.player != null && svc.player.isPlaying() && !svc.activeChapters.isEmpty()) {
+                svc.startChapterTimer();
+            }
+        });
     }
 
     public static void saveLastPlaybackState(
@@ -187,28 +418,21 @@ public class PlaybackService extends MediaLibraryService {
             String chapter = prefs.getString(KEY_CHAPTER, "");
             String artworkUrl = prefs.getString(KEY_ARTWORK_URL, "");
 
-            MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
-                .setTitle(title)
-                .setArtist(artist)
-                .setIsBrowsable(false)
-                .setIsPlayable(true)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK);
+            List<ChapterMarker> savedChapters = loadLastChapters(context);
+            if (!savedChapters.isEmpty()) {
+                long savedPosMs = Math.max(0L, prefs.getLong(KEY_POSITION_MS, 0L));
+                int idx = findChapterIndexForPosition(savedChapters, savedPosMs);
+                if (idx >= 0 && idx < savedChapters.size() && !TextUtils.isEmpty(savedChapters.get(idx).name)) {
+                    chapter = savedChapters.get(idx).name;
+                }
+            }
 
-            if (!TextUtils.isEmpty(chapter)) {
-                metaBuilder.setSubtitle(chapter);
-                metaBuilder.setAlbumTitle(chapter);
-                metaBuilder.setDisplayTitle(title + " • " + chapter);
-            }
-            if (!TextUtils.isEmpty(artworkUrl)) {
-                try {
-                    metaBuilder.setArtworkUri(Uri.parse(artworkUrl));
-                } catch (Exception ignored) {}
-            }
+            MediaMetadata metadata = buildAudiobookMetadata(title, artist, chapter, artworkUrl);
 
             return new MediaItem.Builder()
                 .setMediaId(mediaId)
                 .setUri(uri)
-                .setMediaMetadata(metaBuilder.build())
+                .setMediaMetadata(metadata)
                 .build();
         } catch (Exception e) {
             return null;
@@ -270,6 +494,115 @@ public class PlaybackService extends MediaLibraryService {
             mediaLibrarySession.notifyChildrenChanged(CONTINUE_LISTENING_ID, count, null);
             mediaLibrarySession.notifyChildrenChanged(ROOT_ID, 1, null);
         }
+    }
+
+    private void onActiveChaptersUpdated(List<ChapterMarker> chapters) {
+        activeChapters.clear();
+        activeChapters.addAll(chapters);
+        activeChapterIndex = -1;
+        if (player != null) {
+            if (player.getCurrentMediaItem() != null) {
+                syncChapterMetadataForPosition(player.getCurrentPosition(), true);
+            }
+            if (player.isPlaying() && !activeChapters.isEmpty()) {
+                startChapterTimer();
+            } else if (activeChapters.isEmpty()) {
+                stopChapterTimer();
+            }
+        }
+    }
+
+    private void onMetadataUpdateFromApp(
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String chapter,
+        @Nullable String artworkUrl,
+        @Nullable List<ChapterMarker> chapters) {
+        if (!TextUtils.isEmpty(title)) activeBookTitle = title;
+        if (artist != null) activeBookArtist = artist;
+        if (chapter != null) activeChapterName = chapter;
+        if (artworkUrl != null) activeArtworkUrl = artworkUrl;
+        if (chapters != null) {
+            activeChapters.clear();
+            activeChapters.addAll(chapters);
+        }
+
+        if (player == null || player.getCurrentMediaItem() == null) {
+            return;
+        }
+
+        String resolvedChapter = chapter;
+        if (!activeChapters.isEmpty()) {
+            int idx = findChapterIndexForPosition(activeChapters, player.getCurrentPosition());
+            if (idx >= 0 && idx < activeChapters.size()) {
+                activeChapterIndex = idx;
+                if (TextUtils.isEmpty(resolvedChapter)) {
+                    resolvedChapter = activeChapters.get(idx).name;
+                }
+            }
+        }
+        applyMetadataToCurrentItem(activeBookTitle, activeBookArtist, resolvedChapter, activeArtworkUrl);
+    }
+
+    private void syncChapterMetadataForPosition(long positionMs, boolean force) {
+        if (player == null || player.getCurrentMediaItem() == null || activeChapters.isEmpty()) {
+            return;
+        }
+        int idx = findChapterIndexForPosition(activeChapters, positionMs);
+        if (idx < 0 || idx >= activeChapters.size()) return;
+        String chapterName = activeChapters.get(idx).name;
+        if (!force && idx == activeChapterIndex && TextUtils.equals(chapterName, activeChapterName)) {
+            return;
+        }
+        activeChapterIndex = idx;
+        activeChapterName = chapterName;
+
+        MediaItem currentItem = player.getCurrentMediaItem();
+        String title = !TextUtils.isEmpty(activeBookTitle)
+            ? activeBookTitle
+            : (currentItem.mediaMetadata.title != null ? currentItem.mediaMetadata.title.toString() : "PlexBook");
+        String artist = !TextUtils.isEmpty(activeBookArtist)
+            ? activeBookArtist
+            : (currentItem.mediaMetadata.artist != null ? currentItem.mediaMetadata.artist.toString() : "");
+        String artwork = !TextUtils.isEmpty(activeArtworkUrl)
+            ? activeArtworkUrl
+            : (currentItem.mediaMetadata.artworkUri != null ? currentItem.mediaMetadata.artworkUri.toString() : "");
+
+        saveLastMetadata(this, title, artist, chapterName, artwork);
+        applyMetadataToCurrentItem(title, artist, chapterName, artwork);
+    }
+
+    private void applyMetadataToCurrentItem(
+        @Nullable String title,
+        @Nullable String artist,
+        @Nullable String chapter,
+        @Nullable String artworkUrl) {
+        if (player == null) return;
+        MediaItem currentItem = player.getCurrentMediaItem();
+        int currentIndex = player.getCurrentMediaItemIndex();
+        if (currentItem == null || currentIndex < 0) return;
+
+        String resolvedTitle = !TextUtils.isEmpty(title)
+            ? title
+            : (currentItem.mediaMetadata.title != null ? currentItem.mediaMetadata.title.toString() : "PlexBook");
+        String resolvedArtist = artist != null
+            ? artist
+            : (currentItem.mediaMetadata.artist != null ? currentItem.mediaMetadata.artist.toString() : "");
+        String resolvedArtwork = !TextUtils.isEmpty(artworkUrl)
+            ? artworkUrl
+            : (currentItem.mediaMetadata.artworkUri != null ? currentItem.mediaMetadata.artworkUri.toString() : "");
+
+        MediaMetadata newMeta = buildAudiobookMetadata(resolvedTitle, resolvedArtist, chapter, resolvedArtwork);
+        if (newMeta.equals(currentItem.mediaMetadata)) {
+            return;
+        }
+
+        String mediaId = !TextUtils.isEmpty(currentItem.mediaId) ? currentItem.mediaId : DEFAULT_BOOK_MEDIA_ID;
+        MediaItem updatedItem = currentItem.buildUpon()
+            .setMediaId(mediaId)
+            .setMediaMetadata(newMeta)
+            .build();
+        player.replaceMediaItem(currentIndex, updatedItem);
     }
 
     public static class CustomAudioProcessor extends BaseAudioProcessor {
@@ -336,6 +669,15 @@ public class PlaybackService extends MediaLibraryService {
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
+
+        SharedPreferences prefs = getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        activeBookTitle = prefs.getString(KEY_TITLE, "PlexBook");
+        activeBookArtist = prefs.getString(KEY_ARTIST, "");
+        activeChapterName = prefs.getString(KEY_CHAPTER, "");
+        activeArtworkUrl = prefs.getString(KEY_ARTWORK_URL, "");
+        activeChapters.clear();
+        activeChapters.addAll(loadLastChapters(this));
 
         DefaultAudioSink customAudioSink = new DefaultAudioSink.Builder(this)
             .setAudioProcessors(new AudioProcessor[]{ audioProcessor })
@@ -378,16 +720,36 @@ public class PlaybackService extends MediaLibraryService {
             public void onIsPlayingChanged(boolean isPlaying) {
                 if (isPlaying) {
                     startFftTimer();
+                    startChapterTimer();
+                    if (player != null && player.getCurrentMediaItem() != null) {
+                        syncChapterMetadataForPosition(player.getCurrentPosition(), false);
+                    }
                 } else {
                     stopFftTimer();
+                    stopChapterTimer();
                     if (player != null && player.getCurrentMediaItem() != null) {
-                        saveLastPosition(PlaybackService.this, player.getCurrentPosition());
+                        long posMs = player.getCurrentPosition();
+                        saveLastPosition(PlaybackService.this, posMs);
+                        syncChapterMetadataForPosition(posMs, false);
                     }
                 }
             }
 
             @Override
+            public void onPlaybackStateChanged(int playbackState) {
+                if (playbackState == Player.STATE_READY && player != null && player.getCurrentMediaItem() != null) {
+                    syncChapterMetadataForPosition(player.getCurrentPosition(), false);
+                }
+            }
+
+            @Override
             public void onMediaItemTransition(@Nullable MediaItem mediaItem, int reason) {
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    activeChapterIndex = -1;
+                }
+                if (player != null && mediaItem != null) {
+                    syncChapterMetadataForPosition(player.getCurrentPosition(), false);
+                }
                 notifyBrowseTreeChanged();
             }
 
@@ -401,8 +763,12 @@ public class PlaybackService extends MediaLibraryService {
                 Player.PositionInfo oldPosition,
                 Player.PositionInfo newPosition,
                 int reason) {
-                if (player != null && player.getCurrentMediaItem() != null && newPosition.positionMs > 0) {
-                    saveLastPosition(PlaybackService.this, newPosition.positionMs);
+                if (player != null && player.getCurrentMediaItem() != null) {
+                    long posMs = newPosition.positionMs >= 0 ? newPosition.positionMs : player.getCurrentPosition();
+                    if (posMs > 0) {
+                        saveLastPosition(PlaybackService.this, posMs);
+                    }
+                    syncChapterMetadataForPosition(posMs, false);
                 }
             }
         });
@@ -501,7 +867,19 @@ public class PlaybackService extends MediaLibraryService {
                         && (TextUtils.isEmpty(item.mediaId)
                             || item.mediaId.equals(available.mediaId)
                             || DEFAULT_BOOK_MEDIA_ID.equals(item.mediaId))) {
-                        resolved.add(available);
+                        if (item.mediaMetadata != null
+                            && (!TextUtils.isEmpty(item.mediaMetadata.title)
+                                || !TextUtils.isEmpty(item.mediaMetadata.displayTitle)
+                                || !TextUtils.isEmpty(item.mediaMetadata.subtitle))) {
+                            MediaMetadata merged = available.mediaMetadata.buildUpon()
+                                .populate(item.mediaMetadata)
+                                .setIsBrowsable(false)
+                                .setIsPlayable(true)
+                                .build();
+                            resolved.add(available.buildUpon().setMediaMetadata(merged).build());
+                        } else {
+                            resolved.add(available);
+                        }
                     } else {
                         resolved.add(item);
                     }
@@ -628,6 +1006,10 @@ public class PlaybackService extends MediaLibraryService {
         if (restored != null) {
             long savedPosMs = loadLastPositionMs(this);
             float savedSpeed = loadLastSpeed(this);
+            activeChapterIndex = findChapterIndexForPosition(activeChapters, savedPosMs);
+            if (activeChapterIndex >= 0 && activeChapterIndex < activeChapters.size()) {
+                activeChapterName = activeChapters.get(activeChapterIndex).name;
+            }
             player.setMediaItem(restored, savedPosMs);
             if (savedSpeed > 0f && savedSpeed != 1.0f) {
                 player.setPlaybackSpeed(savedSpeed);
@@ -647,6 +1029,10 @@ public class PlaybackService extends MediaLibraryService {
     @Override
     public void onDestroy() {
         stopFftTimer();
+        stopChapterTimer();
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         if (player != null) {
             if (player.getCurrentMediaItem() != null) {
                 saveLastPosition(this, player.getCurrentPosition());

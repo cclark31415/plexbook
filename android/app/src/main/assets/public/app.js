@@ -1,6 +1,6 @@
 const POSITION_SAVE_INTERVAL = 10000;
 const ARTICLES = /^(the|a|an)\s+/i;
-const APP_VERSION = "1.4.2";
+const APP_VERSION = "1.4.3";
 
 const state = {
   library: [],
@@ -169,11 +169,24 @@ function getActiveChapterName() {
   return ch ? ch.name : "";
 }
 
+function getTrackChaptersForNative(trackIndex) {
+  return (state.chapters || [])
+    .filter((c) => c.trackIndex === trackIndex)
+    .map((c) => ({
+      name: c.name || "",
+      startMs: Math.round((c.startOffset || 0) * 1000)
+    }));
+}
+
+let lastSentNativeChaptersKey = "";
+
 function updateNativeMediaSession(action, data) {
   if (isNative() && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaSession) {
     try {
       const ms = window.Capacitor.Plugins.MediaSession;
       if (action === "load" && data) {
+        const chapters = Array.isArray(data.chapters) ? data.chapters : [];
+        lastSentNativeChaptersKey = JSON.stringify(chapters);
         ms.loadMedia({
           mediaId: data.mediaId || "",
           url: data.url,
@@ -181,15 +194,28 @@ function updateNativeMediaSession(action, data) {
           artist: data.artist || "",
           chapter: data.chapter || "",
           artworkUrl: data.artworkUrl || "",
-          position: Math.round((data.position || 0) * 1000)
+          position: Math.round((data.position || 0) * 1000),
+          chapters
         });
       } else if (action === "updateMetadata" && data) {
-        ms.updateMetadata({
+        const payload = {
           title: data.title || "PlexBook",
           artist: data.artist || "",
           chapter: data.chapter || "",
           artworkUrl: data.artworkUrl || ""
-        });
+        };
+        if (Array.isArray(data.chapters)) {
+          payload.chapters = data.chapters;
+          lastSentNativeChaptersKey = JSON.stringify(data.chapters);
+        }
+        ms.updateMetadata(payload);
+      } else if (action === "setChapters" && data) {
+        const chapters = Array.isArray(data.chapters) ? data.chapters : [];
+        const key = JSON.stringify(chapters);
+        if (key !== lastSentNativeChaptersKey && typeof ms.setChapters === "function") {
+          lastSentNativeChaptersKey = key;
+          ms.setChapters({ chapters });
+        }
       } else if (action === "play") {
         ms.play();
       } else if (action === "pause") {
@@ -1045,6 +1071,14 @@ function selectChapter(idx) {
 
   if (ch.trackIndex === state.currentTrackIndex) {
     performSeek(seekTime);
+    if (isNative()) {
+      updateNativeMediaSession("updateMetadata", {
+        title: state.currentBook ? state.currentBook.title : "PlexBook",
+        artist: state.currentBook ? state.currentBook.author : "",
+        chapter: getActiveChapterName(),
+        artworkUrl: state.currentBook ? state.currentBook.thumb : ""
+      });
+    }
   } else {
     loadTrack(ch.trackIndex, seekTime);
   }
@@ -1070,6 +1104,11 @@ function updateTrackDuration(durSec) {
     state.tracks[state.currentTrackIndex].duration = durSec;
   }
   buildChapters();
+  if (isNative()) {
+    updateNativeMediaSession("setChapters", {
+      chapters: getTrackChaptersForNative(state.currentTrackIndex)
+    });
+  }
   updateTimeAndProgressBar();
 }
 
@@ -1323,7 +1362,8 @@ function loadTrack(index, startTime = 0) {
       artist: state.currentBook ? state.currentBook.author : "",
       chapter: getActiveChapterName(),
       artworkUrl: state.currentBook ? state.currentBook.thumb : "",
-      position: startTime || 0
+      position: startTime || 0,
+      chapters: getTrackChaptersForNative(index)
     });
 
     if (state.playing) {

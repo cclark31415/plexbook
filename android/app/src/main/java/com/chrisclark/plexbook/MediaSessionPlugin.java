@@ -22,6 +22,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONObject;
 
 @UnstableApi
 @CapacitorPlugin(name = "MediaSession")
@@ -214,40 +217,73 @@ public class MediaSessionPlugin extends Plugin {
         });
     }
 
+    @Nullable
+    private List<PlaybackService.ChapterMarker> parseChaptersFromCall(PluginCall call) {
+        JSArray arr = call.getArray("chapters");
+        if (arr == null) return null;
+        List<PlaybackService.ChapterMarker> list = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            try {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj != null) {
+                    String name = obj.optString("name", "");
+                    long startMs = obj.optLong("startMs", 0L);
+                    list.add(new PlaybackService.ChapterMarker(name, startMs));
+                }
+            } catch (Exception ignored) {}
+        }
+        return list;
+    }
+
+    @PluginMethod
+    public void setChapters(PluginCall call) {
+        List<PlaybackService.ChapterMarker> chapters = parseChaptersFromCall(call);
+        if (chapters == null) {
+            chapters = new ArrayList<>();
+        }
+        PlaybackService.updateActiveChapters(getContext(), chapters);
+        call.resolve();
+    }
+
     @PluginMethod
     public void updateMetadata(PluginCall call) {
         String title = call.getString("title");
         String artist = call.getString("artist");
         String chapter = call.getString("chapter");
         String artworkUrl = call.getString("artworkUrl");
+        List<PlaybackService.ChapterMarker> chapters = parseChaptersFromCall(call);
 
-        PlaybackService.saveLastMetadata(getContext(), title, artist, chapter, artworkUrl);
+        if (PlaybackService.applyMetadataUpdate(getContext(), title, artist, chapter, artworkUrl, chapters)) {
+            call.resolve();
+            return;
+        }
 
         executeWhenControllerReady(() -> {
+            if (PlaybackService.applyMetadataUpdate(getContext(), title, artist, chapter, artworkUrl, chapters)) {
+                call.resolve();
+                return;
+            }
             if (mediaController != null && mediaController.getCurrentMediaItem() != null) {
                 MediaItem currentItem = mediaController.getCurrentMediaItem();
-                MediaMetadata.Builder metaBuilder = currentItem.mediaMetadata.buildUpon()
-                    .setIsBrowsable(false)
-                    .setIsPlayable(true)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK);
+                String resolvedTitle = !TextUtils.isEmpty(title)
+                    ? title
+                    : (currentItem.mediaMetadata.title != null ? currentItem.mediaMetadata.title.toString() : "PlexBook");
+                String resolvedArtist = artist != null
+                    ? artist
+                    : (currentItem.mediaMetadata.artist != null ? currentItem.mediaMetadata.artist.toString() : "");
+                String resolvedArtwork = !TextUtils.isEmpty(artworkUrl)
+                    ? artworkUrl
+                    : (currentItem.mediaMetadata.artworkUri != null ? currentItem.mediaMetadata.artworkUri.toString() : "");
 
-                if (title != null) metaBuilder.setTitle(title);
-                if (artist != null) metaBuilder.setArtist(artist);
-                if (chapter != null && !chapter.isEmpty()) {
-                    metaBuilder.setSubtitle(chapter);
-                    metaBuilder.setAlbumTitle(chapter);
-                    if (title != null) {
-                        metaBuilder.setDisplayTitle(title + " • " + chapter);
-                    }
-                }
-                if (artworkUrl != null && !artworkUrl.isEmpty()) {
-                    try {
-                        metaBuilder.setArtworkUri(Uri.parse(artworkUrl));
-                    } catch (Exception e) {}
-                }
+                MediaMetadata updatedMetadata = PlaybackService.buildAudiobookMetadata(
+                    resolvedTitle,
+                    resolvedArtist,
+                    chapter,
+                    resolvedArtwork
+                );
 
                 MediaItem.Builder itemBuilder = currentItem.buildUpon()
-                    .setMediaMetadata(metaBuilder.build());
+                    .setMediaMetadata(updatedMetadata);
 
                 if (TextUtils.isEmpty(currentItem.mediaId)) {
                     itemBuilder.setMediaId("current_book");
@@ -291,6 +327,7 @@ public class MediaSessionPlugin extends Plugin {
         String chapter = call.getString("chapter", "");
         String artworkUrl = call.getString("artworkUrl");
         Long position = getPositionFromCall(call);
+        final List<PlaybackService.ChapterMarker> chapters = parseChaptersFromCall(call);
 
         if (url == null) {
             call.reject("URL is required");
@@ -320,35 +357,30 @@ public class MediaSessionPlugin extends Plugin {
             artworkUrl,
             startPositionMs
         );
+        PlaybackService.saveLastChapters(getContext(), chapters);
 
         executeWhenControllerReady(() -> {
             if (mediaController != null) {
-                MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setArtist(artist)
-                    .setIsBrowsable(false)
-                    .setIsPlayable(true)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK);
-
-                if (chapter != null && !chapter.isEmpty()) {
-                    metaBuilder.setSubtitle(chapter);
-                    metaBuilder.setAlbumTitle(chapter);
-                    metaBuilder.setDisplayTitle(title + " • " + chapter);
-                }
-
-                if (artworkUrl != null && !artworkUrl.isEmpty()) {
-                    try {
-                        metaBuilder.setArtworkUri(Uri.parse(artworkUrl));
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                    }
-                }
+                PlaybackService.syncBookMetadataToService(
+                    getContext(),
+                    title,
+                    artist,
+                    chapter,
+                    artworkUrl,
+                    chapters
+                );
+                MediaMetadata metadata = PlaybackService.buildAudiobookMetadata(
+                    title,
+                    artist,
+                    chapter,
+                    artworkUrl
+                );
 
                 try {
                     MediaItem mediaItem = new MediaItem.Builder()
                         .setMediaId(mediaId)
                         .setUri(Uri.parse(finalMediaUrl))
-                        .setMediaMetadata(metaBuilder.build())
+                        .setMediaMetadata(metadata)
                         .build();
 
                     mediaController.setMediaItem(mediaItem, startPositionMs);
