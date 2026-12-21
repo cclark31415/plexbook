@@ -1,0 +1,24 @@
+# Room KMP generated database implementations
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep @androidx.room.Entity class * { *; }
+
+# Media3 & Android Auto
+-keep class com.chrisclark.plexbook.playback.PlaybackService { *; }
+-keep class com.chrisclark.plexbook.download.DownloadWorker { *; }
+
+# Kotlinx Serialization
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.chrisclark.plexbook.**$$serializer { *; }
+-keepclassmembers class com.chrisclark.plexbook.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.chrisclark.plexbook.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

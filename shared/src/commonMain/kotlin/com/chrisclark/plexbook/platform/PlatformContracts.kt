@@ -1,0 +1,72 @@
+package com.chrisclark.plexbook.platform
+
+import com.chrisclark.plexbook.domain.model.Book
+import com.chrisclark.plexbook.domain.model.Chapter
+import com.chrisclark.plexbook.domain.model.DownloadProgress
+import com.chrisclark.plexbook.domain.model.PlaybackState
+import com.chrisclark.plexbook.domain.model.Track
+import kotlinx.coroutines.flow.StateFlow
+
+interface AudioPlayerController {
+    val playbackState: StateFlow<PlaybackState>
+    val spectrumBands: StateFlow<FloatArray>
+
+    suspend fun loadBook(
+        book: Book,
+        tracks: List<Track>,
+        chapters: List<Chapter>,
+        startTrackIndex: Int = 0,
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true
+    )
+
+    fun play()
+    fun pause()
+    fun togglePlayPause()
+    fun seekTo(trackIndex: Int, positionMs: Long)
+    fun seekBy(deltaMs: Long)
+    fun skipToNextChapter()
+    fun skipToPreviousChapter()
+    fun selectChapter(chapterIndex: Int)
+    fun setPlaybackSpeed(speed: Float)
+    fun persistCurrentPositionNow()
+    fun stopAndClear()
+    fun release()
+}
+
+interface DownloadController {
+    val downloads: StateFlow<Map<String, DownloadProgress>>
+
+    fun enqueueDownload(bookId: String)
+    fun cancelDownload(bookId: String)
+    suspend fun deleteDownload(bookId: String)
+}
+
+interface NetworkMonitor {
+    val isOnline: StateFlow<Boolean>
+}
+
+interface ExternalBrowserLauncher {
+    fun openUrl(url: String)
+}
+
+interface LocalFileImporter {
+    /**
+     * Imports selected audio file URIs (each becomes an audiobook or track).
+     * Returns the number of imported books.
+     */
+    suspend fun importFiles(uris: List<String>): Int
+
+    /**
+     * Imports a selected folder tree URI as a single audiobook.
+     * Returns the imported Book if successful.
+     */
+    suspend fun importFolder(treeUri: String): Book?
+}
+
+interface LocalFileByteReader {
+    suspend fun readHeaderBytes(uri: String, maxBytes: Int): ByteArray?
+    suspend fun readTailBytes(uri: String, maxBytes: Int): Pair<ByteArray, Long>?
+}
+
+expect fun currentEpochMillis(): Long

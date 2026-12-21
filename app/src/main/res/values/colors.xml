@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="plex_gold">#FFE5A00D</color>
+    <color name="plex_gold_dark">#FFC4880A</color>
+    <color name="warm_light_bg">#FFF4F0EB</color>
+    <color name="warm_dark_bg">#FF1A1410</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.PlexBook.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/warm_dark_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.Plexbook</item>
+    </style>
+
+    <style name="Theme.Plexbook" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/warm_dark_bg</item>
+        <item name="colorPrimary">@color/plex_gold</item>
+    </style>
+</resources>

@@ -1,0 +1,190 @@
+package com.chrisclark.plexbook.ui
+
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import coil3.ImageLoader
+import coil3.compose.setSingletonImageLoaderFactory
+import coil3.disk.DiskCache
+import coil3.request.crossfade
+import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
+import com.chrisclark.plexbook.ui.library.LibraryScreen
+import com.chrisclark.plexbook.ui.library.LibraryViewModel
+import com.chrisclark.plexbook.ui.player.PlayerScreen
+import com.chrisclark.plexbook.ui.player.PlayerViewModel
+import com.chrisclark.plexbook.ui.settings.PreferencesScreen
+import com.chrisclark.plexbook.ui.settings.PreferencesViewModel
+import com.chrisclark.plexbook.ui.theme.PlexBookTheme
+import okio.FileSystem
+import org.koin.compose.viewmodel.koinViewModel
+
+enum class PlexBookRoute {
+    LIBRARY,
+    PLAYER,
+    PREFERENCES
+}
+
+@Composable
+fun PlexBookApp(
+    layoutInfo: AdaptiveLayoutInfo = AdaptiveLayoutInfo(),
+    onPickLocalFiles: () -> Unit = {},
+    onPickLocalFolder: () -> Unit = {},
+    onThemeChanged: (isDark: Boolean) -> Unit = {}
+) {
+    setSingletonImageLoaderFactory { context ->
+        ImageLoader.Builder(context)
+            .crossfade(true)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "plexbook_art_cache")
+                    .maxSizeBytes(128L * 1024L * 1024L)
+                    .build()
+            }
+            .build()
+    }
+
+    val libraryViewModel: LibraryViewModel = koinViewModel()
+    val playerViewModel: PlayerViewModel = koinViewModel()
+    val preferencesViewModel: PreferencesViewModel = koinViewModel()
+
+    val libraryState by libraryViewModel.uiState.collectAsState()
+    val playerState by playerViewModel.uiState.collectAsState()
+    val spectrumBands by playerViewModel.spectrumBands.collectAsState()
+    val prefsState by preferencesViewModel.uiState.collectAsState()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var activeRoute by rememberSaveable { mutableStateOf(PlexBookRoute.LIBRARY) }
+
+    LaunchedEffect(libraryViewModel) {
+        libraryViewModel.messages.collect { msg ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Long)
+        }
+    }
+
+    LaunchedEffect(playerViewModel) {
+        playerViewModel.messages.collect { msg ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
+
+    LaunchedEffect(playerViewModel) {
+        playerViewModel.navigateToLibrary.collect {
+            activeRoute = PlexBookRoute.LIBRARY
+        }
+    }
+
+    PlexBookTheme(themeMode = prefsState.preferences.themeMode) {
+        val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
+        val effectiveDark = when (prefsState.preferences.themeMode) {
+            com.chrisclark.plexbook.domain.model.ThemeMode.SYSTEM -> isSystemDark
+            com.chrisclark.plexbook.domain.model.ThemeMode.LIGHT -> false
+            com.chrisclark.plexbook.domain.model.ThemeMode.DARK -> true
+        }
+        LaunchedEffect(effectiveDark) {
+            onThemeChanged(effectiveDark)
+        }
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                Crossfade(targetState = activeRoute, label = "route") { route ->
+                    when (route) {
+                        PlexBookRoute.LIBRARY -> {
+                            LibraryScreen(
+                                uiState = libraryState,
+                                playbackState = playerState.playbackState,
+                                layoutInfo = layoutInfo,
+                                onSearchChange = libraryViewModel::updateSearchQuery,
+                                onSourceFilterChange = libraryViewModel::updateSourceFilter,
+                                onRefresh = { libraryViewModel.refreshLibrary(silent = false) },
+                                onBookClick = { bookId ->
+                                    playerViewModel.openBook(bookId, autoPlay = true)
+                                    activeRoute = PlexBookRoute.PLAYER
+                                },
+                                onMiniPlayerClick = { activeRoute = PlexBookRoute.PLAYER },
+                                onMiniPlayerTogglePlayPause = playerViewModel::togglePlayPause,
+                                onConnectPlex = libraryViewModel::startPlexSignIn,
+                                onOpenSettings = { activeRoute = PlexBookRoute.PREFERENCES },
+                                onPickLocalFiles = onPickLocalFiles,
+                                onPickLocalFolder = onPickLocalFolder,
+                                onSelectPlexServer = libraryViewModel::selectPlexServer,
+                                onTogglePlexLibrary = libraryViewModel::toggleLibrarySelection,
+                                onConfirmPlexLibraries = libraryViewModel::confirmPlexLibrarySelection,
+                                onDismissPlexAuth = libraryViewModel::dismissPlexAuth,
+                                onContentFilterChange = libraryViewModel::updateContentFilter,
+                                onReopenPlexAuthBrowser = libraryViewModel::reopenPlexAuthBrowser
+                            )
+                        }
+
+                        PlexBookRoute.PLAYER -> {
+                            PlayerScreen(
+                                uiState = playerState,
+                                spectrumBands = spectrumBands,
+                                layoutInfo = layoutInfo,
+                                onBack = { activeRoute = PlexBookRoute.LIBRARY },
+                                onTogglePlayPause = playerViewModel::togglePlayPause,
+                                onRewind30 = playerViewModel::rewind30Seconds,
+                                onForward30 = playerViewModel::forward30Seconds,
+                                onPrevChapter = playerViewModel::previousChapter,
+                                onNextChapter = playerViewModel::nextChapter,
+                                onSelectChapter = playerViewModel::selectChapter,
+                                onSeekFraction = playerViewModel::seekToFraction,
+                                onSetSpeed = playerViewModel::setPlaybackSpeed,
+                                onToggleSpectrum = playerViewModel::toggleSpectrum,
+                                onToggleProgressScope = playerViewModel::toggleProgressScope,
+                                onToggleTimeDisplayMode = playerViewModel::toggleTimeDisplayMode,
+                                onDownloadBook = playerViewModel::downloadCurrentBook,
+                                onCancelDownload = playerViewModel::cancelDownload,
+                                onDeleteDownload = playerViewModel::deleteDownloadedBook
+                            )
+                        }
+
+                        PlexBookRoute.PREFERENCES -> {
+                            PreferencesScreen(
+                                uiState = prefsState,
+                                onBack = { activeRoute = PlexBookRoute.LIBRARY },
+                                onSetThemeMode = preferencesViewModel::setThemeMode,
+                                onSetSpectrumEnabled = preferencesViewModel::setSpectrumEnabled,
+                                onSetProgressScope = preferencesViewModel::setProgressScope,
+                                onSetTimeDisplayMode = preferencesViewModel::setTimeDisplayMode,
+                                onConnectPlex = {
+                                    activeRoute = PlexBookRoute.LIBRARY
+                                    libraryViewModel.startPlexSignIn()
+                                },
+                                onChangePlexLibraries = {
+                                    activeRoute = PlexBookRoute.LIBRARY
+                                    libraryViewModel.openExistingLibraryPicker()
+                                },
+                                onDisconnectPlex = preferencesViewModel::disconnectPlex,
+                                onOpenGitHubIssues = preferencesViewModel::openGitHubIssues,
+                                onCheckForUpdates = { preferencesViewModel.checkForUpdates() },
+                                onOpenReleaseUrl = preferencesViewModel::openReleaseUrl
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

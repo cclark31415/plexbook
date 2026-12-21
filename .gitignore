@@ -1,0 +1,62 @@
+# Gradle & Kotlin Multiplatform
+.gradle/
+.kotlin/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local configuration & signing secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+.env
+.env.*
+
+# Build artifacts & crash dumps
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.hprof
+*.log
+/captures/
+.externalNativeBuild/
+.cxx/
+
+# Android Studio & IntelliJ IDEA
+*.iml
+/.idea/artifacts/
+/.idea/assetWizardSettings.xml
+/.idea/caches/
+/.idea/deploymentTargetSelector.xml
+/.idea/deviceManager.xml
+/.idea/dictionaries/
+/.idea/httpRequests/
+/.idea/libraries/
+/.idea/modules.xml
+/.idea/navEditor.xml
+/.idea/shelf/
+/.idea/tasks.xml
+/.idea/usage.statistics.xml
+/.idea/workspace.xml
+.navigation/
+
+# iOS / Xcode (KMP Apple targets)
+DerivedData/
+Pods/
+*.xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~

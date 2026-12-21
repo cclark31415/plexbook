@@ -1,0 +1,129 @@
+package com.chrisclark.plexbook.data.prefs
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.chrisclark.plexbook.domain.model.AppPreferences
+import com.chrisclark.plexbook.domain.model.ProgressScope
+import com.chrisclark.plexbook.domain.model.ThemeMode
+import com.chrisclark.plexbook.domain.model.TimeDisplayMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlin.random.Random
+
+const val DATASTORE_FILE_NAME = "plexbook.preferences_pb"
+
+class PreferencesRepository(
+    private val dataStore: DataStore<Preferences>
+) {
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val SPECTRUM_ENABLED = booleanPreferencesKey("spectrum_enabled")
+        val PROGRESS_SCOPE = stringPreferencesKey("progress_scope")
+        val TIME_DISPLAY_MODE = stringPreferencesKey("time_display_mode")
+        val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val PLEX_CLIENT_ID = stringPreferencesKey("plex_client_id")
+        val PLEX_TOKEN = stringPreferencesKey("plex_token")
+        val PLEX_SERVER_NAME = stringPreferencesKey("plex_server_name")
+        val PLEX_SERVER_URL = stringPreferencesKey("plex_server_url")
+        val SELECTED_LIBRARY_KEYS = stringSetPreferencesKey("selected_library_keys")
+        val LAST_PLAYED_BOOK_ID = stringPreferencesKey("last_played_book_id")
+    }
+
+    val preferences: Flow<AppPreferences> = dataStore.data.map { prefs ->
+        AppPreferences(
+            themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+                ?: ThemeMode.SYSTEM,
+            spectrumEnabled = prefs[Keys.SPECTRUM_ENABLED] ?: false,
+            progressScope = prefs[Keys.PROGRESS_SCOPE]?.let { runCatching { ProgressScope.valueOf(it) }.getOrNull() }
+                ?: ProgressScope.CURRENT_CHAPTER,
+            timeDisplayMode = prefs[Keys.TIME_DISPLAY_MODE]?.let { runCatching { TimeDisplayMode.valueOf(it) }.getOrNull() }
+                ?: TimeDisplayMode.TOTAL,
+            playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.25f, 3.0f),
+            plexClientId = prefs[Keys.PLEX_CLIENT_ID] ?: "",
+            plexToken = prefs[Keys.PLEX_TOKEN],
+            plexServerName = prefs[Keys.PLEX_SERVER_NAME],
+            plexServerUrl = prefs[Keys.PLEX_SERVER_URL],
+            selectedLibraryKeys = prefs[Keys.SELECTED_LIBRARY_KEYS] ?: emptySet(),
+            lastPlayedBookId = prefs[Keys.LAST_PLAYED_BOOK_ID]
+        )
+    }
+
+    suspend fun getOrCreateClientId(): String {
+        val existing = dataStore.data.first()[Keys.PLEX_CLIENT_ID]
+        if (!existing.isNullOrBlank()) return existing
+        val generated = "plexbook-${generateRandomId()}"
+        dataStore.edit { it[Keys.PLEX_CLIENT_ID] = generated }
+        return generated
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setSpectrumEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.SPECTRUM_ENABLED] = enabled }
+    }
+
+    suspend fun setProgressScope(scope: ProgressScope) {
+        dataStore.edit { it[Keys.PROGRESS_SCOPE] = scope.name }
+    }
+
+    suspend fun setTimeDisplayMode(mode: TimeDisplayMode) {
+        dataStore.edit { it[Keys.TIME_DISPLAY_MODE] = mode.name }
+    }
+
+    suspend fun setPlaybackSpeed(speed: Float) {
+        val clamped = (kotlin.math.round(speed * 4f) / 4f).coerceIn(0.25f, 3.0f)
+        dataStore.edit { it[Keys.PLAYBACK_SPEED] = clamped }
+    }
+
+    suspend fun savePlexConnection(
+        token: String,
+        serverName: String,
+        serverUrl: String,
+        selectedLibraryKeys: Set<String>
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PLEX_TOKEN] = token
+            prefs[Keys.PLEX_SERVER_NAME] = serverName
+            prefs[Keys.PLEX_SERVER_URL] = serverUrl
+            prefs[Keys.SELECTED_LIBRARY_KEYS] = selectedLibraryKeys
+        }
+    }
+
+    suspend fun setSelectedLibraryKeys(keys: Set<String>) {
+        dataStore.edit { it[Keys.SELECTED_LIBRARY_KEYS] = keys }
+    }
+
+    suspend fun clearPlexConnection() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.PLEX_TOKEN)
+            prefs.remove(Keys.PLEX_SERVER_NAME)
+            prefs.remove(Keys.PLEX_SERVER_URL)
+            prefs.remove(Keys.SELECTED_LIBRARY_KEYS)
+        }
+    }
+
+    suspend fun setLastPlayedBookId(bookId: String?) {
+        dataStore.edit { prefs ->
+            if (bookId.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_PLAYED_BOOK_ID)
+            } else {
+                prefs[Keys.LAST_PLAYED_BOOK_ID] = bookId
+            }
+        }
+    }
+
+    private fun generateRandomId(): String {
+        val chars = "0123456789abcdef"
+        return buildString(32) {
+            repeat(32) { append(chars[Random.nextInt(chars.length)]) }
+        }
+    }
+}
