@@ -3,6 +3,26 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+val versionPropsText = providers
+    .fileContents(rootProject.layout.projectDirectory.file("version.properties"))
+    .asText
+    .get()
+val appVersionName = versionPropsText
+    .lineSequence()
+    .map { it.trim() }
+    .firstOrNull { it.startsWith("VERSION_NAME=") }
+    ?.substringAfter("=")
+    ?.trim()
+    ?.ifBlank { null }
+    ?: "2.0.0"
+val appVersionCode = run {
+    val parts = appVersionName.substringBefore("-").split(".")
+    val major = parts.getOrNull(0)?.toIntOrNull() ?: 2
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+    major * 10_000 + minor * 100 + patch
+}
+
 android {
     namespace = "com.chrisclark.plexbook"
     compileSdk {
@@ -13,8 +33,8 @@ android {
         applicationId = "com.chrisclark.plexbook"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "2.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
