@@ -7,12 +7,15 @@ import com.chrisclark.plexbook.domain.model.AppPreferences
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.ProgressScope
+import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
 import com.chrisclark.plexbook.domain.model.TimeDisplayMode
+import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
 import com.chrisclark.plexbook.domain.util.ChapterTimeCalculator
 import com.chrisclark.plexbook.platform.AudioPlayerController
 import com.chrisclark.plexbook.platform.DownloadController
 import com.chrisclark.plexbook.platform.NetworkMonitor
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,7 +23,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -28,13 +35,35 @@ data class PlayerUiState(
     val playbackState: PlaybackState = PlaybackState(),
     val preferences: AppPreferences = AppPreferences(),
     val downloads: Map<String, DownloadProgress> = emptyMap(),
+    val trackDownloads: Map<String, DownloadProgress> = emptyMap(),
+    val liveTracks: List<Track> = emptyList(),
     val isOnline: Boolean = true,
     val isLoadingBook: Boolean = false
 ) {
     val activeDownload: DownloadProgress?
         get() = playbackState.book?.id?.let { downloads[it] }
+
+    val effectiveTracks: List<Track>
+        get() = liveTracks.ifEmpty { playbackState.tracks }
+
+    val downloadedTrackCount: Int
+        get() = effectiveTracks.count { !it.localUri.isNullOrBlank() }
+
+    val areAllTracksDownloaded: Boolean
+        get() = if (effectiveTracks.isNotEmpty()) {
+            downloadedTrackCount == effectiveTracks.size
+        } else {
+            playbackState.book?.isDownloaded == true
+        }
+
+    val currentTrackWithLiveDownload: Track?
+        get() {
+            val activeTrack = playbackState.currentTrack ?: return null
+            return liveTracks.firstOrNull { it.id == activeTrack.id } ?: activeTrack
+        }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlayerViewModel(
     private val libraryRepository: LibraryRepository,
     private val audioPlayerController: AudioPlayerController,
@@ -55,19 +84,45 @@ class PlayerViewModel(
     private val _navigateToLibrary = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val navigateToLibrary: SharedFlow<Unit> = _navigateToLibrary.asSharedFlow()
 
-    val spectrumBands: StateFlow<FloatArray> = audioPlayerController.spectrumBands
+    val spectrumBands: StateFlow<SpectrumSnapshot> = audioPlayerController.spectrumBands
+
+    private val activeBookIdFlow = audioPlayerController.playbackState
+        .map { it.book?.id }
+        .distinctUntilChanged()
+
+    private val liveBookFlow = activeBookIdFlow.flatMapLatest { bookId ->
+        if (bookId == null) flowOf(null) else libraryRepository.observeBook(bookId).map { it?.book }
+    }
+
+    private val liveTracksFlow = activeBookIdFlow.flatMapLatest { bookId ->
+        if (bookId == null) flowOf(emptyList()) else libraryRepository.observeTracksForBook(bookId)
+    }
 
     val uiState: StateFlow<PlayerUiState> = combine(
-        audioPlayerController.playbackState,
-        preferencesRepository.preferences,
+        combine(
+            audioPlayerController.playbackState,
+            liveBookFlow,
+            liveTracksFlow,
+            preferencesRepository.preferences
+        ) { playback, liveBook, liveTracks, prefs ->
+            val mergedPlayback = if (liveBook != null && playback.book?.id == liveBook.id) {
+                playback.copy(book = liveBook)
+            } else {
+                playback
+            }
+            Triple(mergedPlayback, liveTracks, prefs)
+        },
         downloadController.downloads,
+        downloadController.trackDownloads,
         networkMonitor.isOnline,
         _isLoadingBook
-    ) { playback, prefs, downloads, online, loading ->
+    ) { core, downloads, trackDownloads, online, loading ->
         PlayerUiState(
-            playbackState = playback,
-            preferences = prefs,
+            playbackState = core.first,
+            preferences = core.third,
             downloads = downloads,
+            trackDownloads = trackDownloads,
+            liveTracks = core.second,
             isOnline = online,
             isLoadingBook = loading
         )
@@ -77,11 +132,29 @@ class PlayerViewModel(
         initialValue = PlayerUiState(isOnline = networkMonitor.isOnline.value)
     )
 
-    fun openBook(bookId: String, autoPlay: Boolean = true) {
+    suspend fun restoreLastPlayedBookIfAvailable(): Boolean {
+        val currentBook = audioPlayerController.playbackState.value.book
+        if (currentBook != null) {
+            return networkMonitor.isOnline.value || currentBook.isLocallyAvailable
+        }
+        val lastBookId = preferencesRepository.preferences.first().lastPlayedBookId
+            ?.takeIf { it.isNotBlank() }
+            ?: return false
+        val bookMeta = libraryRepository.getBookById(lastBookId) ?: return false
+        if (!networkMonitor.isOnline.value && !bookMeta.isLocallyAvailable) {
+            return false
+        }
+        openBook(lastBookId, autoPlay = false, silentFailure = true)
+        return true
+    }
+
+    fun openBook(bookId: String, autoPlay: Boolean = true, silentFailure: Boolean = false) {
         val currentBook = audioPlayerController.playbackState.value.book
         if (currentBook?.id == bookId) {
             if (!networkMonitor.isOnline.value && !currentBook.isLocallyAvailable) {
-                _messages.tryEmit("Offline mode: only locally stored books can be played.")
+                if (!silentFailure) {
+                    _messages.tryEmit("Offline mode: only locally stored items can be played.")
+                }
                 _navigateToLibrary.tryEmit(Unit)
                 return
             }
@@ -90,21 +163,23 @@ class PlayerViewModel(
             }
             return
         }
+        _isLoadingBook.value = true
         viewModelScope.launch {
-            _isLoadingBook.value = true
             runCatching {
                 val bookMeta = libraryRepository.getBookById(bookId)
-                    ?: throw IllegalStateException("Book not found")
+                    ?: throw IllegalStateException("Item not found")
                 if (!networkMonitor.isOnline.value && !bookMeta.isLocallyAvailable) {
                     _navigateToLibrary.tryEmit(Unit)
-                    throw IllegalStateException("Offline mode: only locally stored books can be played.")
+                    throw IllegalStateException("Offline mode: only locally stored items can be played.")
                 }
                 val details = libraryRepository.loadBookDetails(bookId)
-                    ?: throw IllegalStateException("Book not found")
+                    ?: throw IllegalStateException("Item not found")
                 if (details.tracks.isEmpty()) {
                     throw IllegalStateException("No playable audio tracks available")
                 }
-                val startTrack = details.position?.trackIndex ?: 0
+                preferencesRepository.setLastPlayedBookId(bookId)
+                val startTrack = (details.position?.trackIndex ?: 0)
+                    .coerceIn(0, details.tracks.lastIndex)
                 val startPos = details.position?.positionMs ?: 0L
                 audioPlayerController.loadBook(
                     book = details.book,
@@ -115,7 +190,12 @@ class PlayerViewModel(
                     autoPlay = autoPlay
                 )
             }.onFailure { err ->
-                _messages.tryEmit(err.message ?: "Unable to open audiobook")
+                if (!silentFailure) {
+                    _messages.tryEmit(err.message ?: "Unable to open item")
+                }
+                if (audioPlayerController.playbackState.value.book == null) {
+                    _navigateToLibrary.tryEmit(Unit)
+                }
             }
             _isLoadingBook.value = false
         }
@@ -199,9 +279,68 @@ class PlayerViewModel(
         _messages.tryEmit("Downloading \"${book.title}\"...")
     }
 
+    fun downloadTrack(trackId: String) {
+        val book = uiState.value.playbackState.book ?: return
+        if (!networkMonitor.isOnline.value) {
+            _messages.tryEmit("Cannot download while offline")
+            return
+        }
+        val track = uiState.value.effectiveTracks.firstOrNull { it.id == trackId }
+        downloadController.enqueueTrackDownload(book.id, trackId)
+        val label = track?.title?.takeIf { it.isNotBlank() }?.let { "\"$it\"" } ?: "song"
+        _messages.tryEmit("Downloading $label...")
+    }
+
     fun cancelDownload(bookId: String) {
         downloadController.cancelDownload(bookId)
         _messages.tryEmit("Download cancelled")
+    }
+
+    fun cancelTrackDownload(trackId: String) {
+        downloadController.cancelTrackDownload(trackId)
+        _messages.tryEmit("Song download cancelled")
+    }
+
+    fun deleteDownloadedTrack(trackId: String) {
+        val book = uiState.value.playbackState.book ?: return
+        viewModelScope.launch {
+            val current = audioPlayerController.playbackState.value
+            val isDeletingActiveTrack = current.currentTrack?.id == trackId
+            if (isDeletingActiveTrack) {
+                audioPlayerController.persistCurrentPositionNow()
+            }
+            downloadController.deleteTrackDownload(book.id, trackId)
+            _messages.tryEmit("Downloaded song removed")
+
+            if (!networkMonitor.isOnline.value) {
+                val details = libraryRepository.loadBookDetails(book.id)
+                if (details == null || details.tracks.isEmpty()) {
+                    audioPlayerController.stopAndClear()
+                    _navigateToLibrary.tryEmit(Unit)
+                } else if (isDeletingActiveTrack) {
+                    audioPlayerController.loadBook(
+                        book = details.book,
+                        tracks = details.tracks,
+                        chapters = details.chapters,
+                        startTrackIndex = 0,
+                        startPositionMs = 0L,
+                        autoPlay = false
+                    )
+                }
+            } else if (isDeletingActiveTrack) {
+                val details = libraryRepository.loadBookDetails(book.id)
+                if (details != null && details.tracks.isNotEmpty()) {
+                    audioPlayerController.loadBook(
+                        book = details.book,
+                        tracks = details.tracks,
+                        chapters = details.chapters,
+                        startTrackIndex = current.currentTrackIndex.coerceIn(0, details.tracks.lastIndex),
+                        startPositionMs = current.currentPositionMs,
+                        autoPlay = current.isPlaying
+                    )
+                }
+            }
+        }
     }
 
     fun deleteDownloadedBook(bookId: String) {
@@ -223,7 +362,7 @@ class PlayerViewModel(
                             book = details.book,
                             tracks = details.tracks,
                             chapters = details.chapters,
-                            startTrackIndex = current.currentTrackIndex,
+                            startTrackIndex = current.currentTrackIndex.coerceIn(0, details.tracks.lastIndex),
                             startPositionMs = current.currentPositionMs,
                             autoPlay = current.isPlaying
                         )

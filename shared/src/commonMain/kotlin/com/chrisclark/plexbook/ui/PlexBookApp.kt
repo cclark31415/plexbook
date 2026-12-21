@@ -43,7 +43,8 @@ fun PlexBookApp(
     layoutInfo: AdaptiveLayoutInfo = AdaptiveLayoutInfo(),
     onPickLocalFiles: () -> Unit = {},
     onPickLocalFolder: () -> Unit = {},
-    onThemeChanged: (isDark: Boolean) -> Unit = {}
+    onThemeChanged: (isDark: Boolean) -> Unit = {},
+    backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> }
 ) {
     setSingletonImageLoaderFactory { context ->
         ImageLoader.Builder(context)
@@ -63,11 +64,38 @@ fun PlexBookApp(
 
     val libraryState by libraryViewModel.uiState.collectAsState()
     val playerState by playerViewModel.uiState.collectAsState()
-    val spectrumBands by playerViewModel.spectrumBands.collectAsState()
     val prefsState by preferencesViewModel.uiState.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    var activeRoute by rememberSaveable { mutableStateOf(PlexBookRoute.LIBRARY) }
+    val hasActiveBookInitially = playerState.playbackState.book != null
+    var activeRoute by rememberSaveable {
+        mutableStateOf(
+            if (hasActiveBookInitially) PlexBookRoute.PLAYER else PlexBookRoute.LIBRARY
+        )
+    }
+    var startupRestored by rememberSaveable { mutableStateOf(hasActiveBookInitially) }
+    var isCheckingStartupRestore by remember { mutableStateOf(!startupRestored) }
+
+    LaunchedEffect(Unit) {
+        if (!startupRestored) {
+            val restored = playerViewModel.restoreLastPlayedBookIfAvailable()
+            startupRestored = true
+            if (restored) {
+                activeRoute = PlexBookRoute.PLAYER
+            }
+            isCheckingStartupRestore = false
+        }
+    }
+
+    backHandler(
+        activeRoute != PlexBookRoute.LIBRARY || libraryState.selectedArtistName != null
+    ) {
+        if (activeRoute != PlexBookRoute.LIBRARY) {
+            activeRoute = PlexBookRoute.LIBRARY
+        } else if (libraryState.selectedArtistName != null) {
+            libraryViewModel.selectArtist(null)
+        }
+    }
 
     LaunchedEffect(libraryViewModel) {
         libraryViewModel.messages.collect { msg ->
@@ -108,6 +136,7 @@ fun PlexBookApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                if (!isCheckingStartupRestore) {
                 Crossfade(targetState = activeRoute, label = "route") { route ->
                     when (route) {
                         PlexBookRoute.LIBRARY -> {
@@ -119,10 +148,14 @@ fun PlexBookApp(
                                 onSourceFilterChange = libraryViewModel::updateSourceFilter,
                                 onRefresh = { libraryViewModel.refreshLibrary(silent = false) },
                                 onBookClick = { bookId ->
+                                    startupRestored = true
                                     playerViewModel.openBook(bookId, autoPlay = true)
                                     activeRoute = PlexBookRoute.PLAYER
                                 },
-                                onMiniPlayerClick = { activeRoute = PlexBookRoute.PLAYER },
+                                onMiniPlayerClick = {
+                                    startupRestored = true
+                                    activeRoute = PlexBookRoute.PLAYER
+                                },
                                 onMiniPlayerTogglePlayPause = playerViewModel::togglePlayPause,
                                 onConnectPlex = libraryViewModel::startPlexSignIn,
                                 onOpenSettings = { activeRoute = PlexBookRoute.PREFERENCES },
@@ -133,14 +166,22 @@ fun PlexBookApp(
                                 onConfirmPlexLibraries = libraryViewModel::confirmPlexLibrarySelection,
                                 onDismissPlexAuth = libraryViewModel::dismissPlexAuth,
                                 onContentFilterChange = libraryViewModel::updateContentFilter,
-                                onReopenPlexAuthBrowser = libraryViewModel::reopenPlexAuthBrowser
+                                onMusicViewModeChange = libraryViewModel::selectMusicViewMode,
+                                onSelectArtist = libraryViewModel::selectArtist,
+                                onReopenPlexAuthBrowser = libraryViewModel::reopenPlexAuthBrowser,
+                                onDownloadBook = libraryViewModel::downloadBook,
+                                onCancelDownload = libraryViewModel::cancelDownload,
+                                onDeleteDownload = libraryViewModel::deleteDownloadedBook,
+                                onDownloadArtist = libraryViewModel::downloadArtist,
+                                onCancelArtistDownloads = libraryViewModel::cancelArtistDownloads,
+                                onDeleteArtistDownloads = libraryViewModel::deleteArtistDownloads
                             )
                         }
 
                         PlexBookRoute.PLAYER -> {
                             PlayerScreen(
                                 uiState = playerState,
-                                spectrumBands = spectrumBands,
+                                spectrumBandsFlow = playerViewModel.spectrumBands,
                                 layoutInfo = layoutInfo,
                                 onBack = { activeRoute = PlexBookRoute.LIBRARY },
                                 onTogglePlayPause = playerViewModel::togglePlayPause,
@@ -156,7 +197,10 @@ fun PlexBookApp(
                                 onToggleTimeDisplayMode = playerViewModel::toggleTimeDisplayMode,
                                 onDownloadBook = playerViewModel::downloadCurrentBook,
                                 onCancelDownload = playerViewModel::cancelDownload,
-                                onDeleteDownload = playerViewModel::deleteDownloadedBook
+                                onDeleteDownload = playerViewModel::deleteDownloadedBook,
+                                onDownloadTrack = playerViewModel::downloadTrack,
+                                onCancelTrackDownload = playerViewModel::cancelTrackDownload,
+                                onDeleteTrackDownload = playerViewModel::deleteDownloadedTrack
                             )
                         }
 
@@ -183,6 +227,7 @@ fun PlexBookApp(
                             )
                         }
                     }
+                }
                 }
             }
         }

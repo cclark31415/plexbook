@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,14 +27,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -41,9 +51,13 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
@@ -77,7 +92,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import com.chrisclark.plexbook.domain.model.ArtistGroup
+import com.chrisclark.plexbook.domain.model.Book
+import com.chrisclark.plexbook.domain.model.BookSource
+import com.chrisclark.plexbook.domain.model.DownloadProgress
+import com.chrisclark.plexbook.domain.model.DownloadStatus
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.MusicViewMode
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.PlexServer
 import com.chrisclark.plexbook.domain.model.SourceFilter
@@ -108,10 +129,20 @@ fun LibraryScreen(
     onDismissPlexAuth: () -> Unit,
     modifier: Modifier = Modifier,
     onContentFilterChange: (LibraryContentFilter) -> Unit = {},
-    onReopenPlexAuthBrowser: () -> Unit = {}
+    onMusicViewModeChange: (MusicViewMode) -> Unit = {},
+    onSelectArtist: (String?) -> Unit = {},
+    onReopenPlexAuthBrowser: () -> Unit = {},
+    onDownloadBook: (bookId: String, title: String) -> Unit = { _, _ -> },
+    onCancelDownload: (bookId: String) -> Unit = {},
+    onDeleteDownload: (bookId: String) -> Unit = {},
+    onDownloadArtist: (ArtistGroup) -> Unit = {},
+    onCancelArtistDownloads: (ArtistGroup) -> Unit = {},
+    onDeleteArtistDownloads: (ArtistGroup) -> Unit = {}
 ) {
     val extendedColors = LocalPlexBookColors.current
     var showAddLocalDialog by remember { mutableStateOf(false) }
+    var bookPendingDelete by remember { mutableStateOf<Book?>(null) }
+    var artistPendingDelete by remember { mutableStateOf<ArtistGroup?>(null) }
     val isWideToolbar = layoutInfo.widthDp >= 600
     val gridSpacing = if (isWideToolbar) 16.dp else 10.dp
     val horizontalPadding = if (isWideToolbar) 20.dp else 12.dp
@@ -220,10 +251,26 @@ fun LibraryScreen(
         OfflineBanner(visible = !uiState.isOnline)
 
         // Responsive `.library-toolbar`: side-by-side when width >= 600dp, stacked on compact phones
+        val isArtistsTopLevel = uiState.showContentFilter &&
+            uiState.contentFilter == LibraryContentFilter.MUSIC &&
+            uiState.musicViewMode == MusicViewMode.ARTISTS &&
+            uiState.selectedArtistName == null
+        val isArtistDetail = uiState.showContentFilter &&
+            uiState.contentFilter == LibraryContentFilter.MUSIC &&
+            uiState.musicViewMode == MusicViewMode.ARTISTS &&
+            uiState.selectedArtistName != null
+
         val countLabel = when {
-            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.MUSIC -> "${uiState.books.size} albums"
-            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.ALL -> "${uiState.books.size} items"
-            else -> "${uiState.books.size} books"
+            isArtistsTopLevel ->
+                "${uiState.artists.size} ${if (uiState.artists.size == 1) "artist" else "artists"}"
+            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.MUSIC && uiState.musicViewMode == MusicViewMode.PLAYLISTS ->
+                "${uiState.books.size} ${if (uiState.books.size == 1) "playlist" else "playlists"}"
+            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.MUSIC ->
+                "${uiState.books.size} ${if (uiState.books.size == 1) "album" else "albums"}"
+            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.ALL ->
+                "${uiState.books.size} ${if (uiState.books.size == 1) "item" else "items"}"
+            else ->
+                "${uiState.books.size} ${if (uiState.books.size == 1) "book" else "books"}"
         }
         Column(
             modifier = Modifier
@@ -264,7 +311,9 @@ fun LibraryScreen(
                     ) {
                         ContentFilterSegmentedBar(
                             selected = uiState.contentFilter,
-                            onSelect = onContentFilterChange
+                            musicViewMode = uiState.musicViewMode,
+                            onSelect = onContentFilterChange,
+                            onSelectMusicViewMode = onMusicViewModeChange
                         )
                         Text(
                             text = countLabel,
@@ -306,7 +355,9 @@ fun LibraryScreen(
                     ) {
                         ContentFilterSegmentedBar(
                             selected = uiState.contentFilter,
-                            onSelect = onContentFilterChange
+                            musicViewMode = uiState.musicViewMode,
+                            onSelect = onContentFilterChange,
+                            onSelectMusicViewMode = onMusicViewModeChange
                         )
                         Text(
                             text = countLabel,
@@ -316,17 +367,191 @@ fun LibraryScreen(
                     }
                 }
             }
+
+            if (isArtistDetail) {
+                val selectedArtistGroup = uiState.artists.firstOrNull {
+                    it.name.equals(uiState.selectedArtistName, ignoreCase = true)
+                }
+                val plexAlbums = selectedArtistGroup?.albums
+                    ?.map { it.book }
+                    ?.filter { it.source == BookSource.PLEX }
+                    .orEmpty()
+                val isArtistDownloading = plexAlbums.any { album ->
+                    val st = uiState.downloads[album.id]?.status
+                    st == DownloadStatus.DOWNLOADING || st == DownloadStatus.QUEUED
+                }
+                val allArtistDownloaded = plexAlbums.isNotEmpty() && plexAlbums.all { it.isDownloaded }
+                val anyArtistDownloaded = plexAlbums.any { it.isDownloaded }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        onClick = { onSelectArtist(null) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = extendedColors.panel,
+                        border = BorderStroke(1.dp, extendedColors.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to Artists",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Artists",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Text(
+                        text = uiState.selectedArtistName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (selectedArtistGroup != null && plexAlbums.isNotEmpty()) {
+                        when {
+                            isArtistDownloading -> {
+                                Surface(
+                                    onClick = { onCancelArtistDownloads(selectedArtistGroup) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = extendedColors.panel,
+                                    border = BorderStroke(1.dp, extendedColors.accent)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp,
+                                            color = extendedColors.accent
+                                        )
+                                        Text(
+                                            text = "Cancel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = extendedColors.accentDark
+                                        )
+                                    }
+                                }
+                            }
+
+                            allArtistDownloaded -> {
+                                Surface(
+                                    onClick = { artistPendingDelete = selectedArtistGroup },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = extendedColors.downloadedBadgeBg,
+                                    border = BorderStroke(1.dp, extendedColors.downloadedBadgeBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OfflinePin,
+                                            contentDescription = "Manage artist downloads",
+                                            tint = extendedColors.downloadedText,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Downloaded",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = extendedColors.downloadedText
+                                        )
+                                    }
+                                }
+                            }
+
+                            uiState.isOnline -> {
+                                Surface(
+                                    onClick = { onDownloadArtist(selectedArtistGroup) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = extendedColors.accent
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = "Download all albums by ${selectedArtistGroup.name}",
+                                            tint = WarmLightText,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Download All",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WarmLightText
+                                        )
+                                    }
+                                }
+                            }
+
+                            anyArtistDownloaded -> {
+                                Surface(
+                                    onClick = { artistPendingDelete = selectedArtistGroup },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = extendedColors.downloadedBadgeBg,
+                                    border = BorderStroke(1.dp, extendedColors.downloadedBadgeBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OfflinePin,
+                                            contentDescription = "Manage artist downloads",
+                                            tint = extendedColors.downloadedText,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Downloaded",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = extendedColors.downloadedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // `.library-grid` or Empty State
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (uiState.books.isEmpty()) {
+            val isEmpty = if (isArtistsTopLevel) uiState.artists.isEmpty() else uiState.books.isEmpty()
+            if (isEmpty) {
                 LibraryEmptyState(
                     isOnline = uiState.isOnline,
                     isPlexConnected = uiState.preferences.isPlexConnected,
                     hasSearchOrFilter = uiState.searchQuery.isNotBlank() ||
                         uiState.sourceFilter != SourceFilter.ALL ||
                         uiState.contentFilter != LibraryContentFilter.ALL,
+                    contentFilter = uiState.contentFilter,
+                    musicViewMode = uiState.musicViewMode,
                     onConnectPlex = onConnectPlex,
                     onAddLocal = { showAddLocalDialog = true },
                     onClearFilters = {
@@ -335,6 +560,31 @@ fun LibraryScreen(
                         onContentFilterChange(LibraryContentFilter.ALL)
                     }
                 )
+            } else if (isArtistsTopLevel) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(layoutInfo.libraryGridColumns),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding,
+                        end = horizontalPadding,
+                        top = 2.dp,
+                        bottom = if (playbackState.book != null) 14.dp else 24.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                    verticalArrangement = Arrangement.spacedBy(gridSpacing)
+                ) {
+                    items(uiState.artists, key = { "artist-${it.name.lowercase()}" }) { artist ->
+                        ArtistCard(
+                            artist = artist,
+                            downloads = uiState.downloads,
+                            isOnline = uiState.isOnline,
+                            onClick = { onSelectArtist(artist.name) },
+                            onDownloadClick = { onDownloadArtist(artist) },
+                            onCancelDownloadClick = { onCancelArtistDownloads(artist) },
+                            onDeleteDownloadClick = { artistPendingDelete = artist }
+                        )
+                    }
+                }
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(layoutInfo.libraryGridColumns),
@@ -353,7 +603,11 @@ fun LibraryScreen(
                             item = item,
                             downloadProgress = uiState.downloads[item.book.id],
                             isCurrentlyPlaying = playbackState.book?.id == item.book.id,
-                            onClick = { onBookClick(item.book.id) }
+                            onClick = { onBookClick(item.book.id) },
+                            isOnline = uiState.isOnline,
+                            onDownloadClick = { onDownloadBook(item.book.id, item.book.title) },
+                            onCancelDownloadClick = { onCancelDownload(item.book.id) },
+                            onDeleteDownloadClick = { bookPendingDelete = item.book }
                         )
                     }
                 }
@@ -494,6 +748,92 @@ fun LibraryScreen(
             onDismiss = onDismissPlexAuth
         )
     }
+
+    // Confirm removing downloaded files for an item
+    val pendingBook = bookPendingDelete
+    if (pendingBook != null) {
+        AlertDialog(
+            onDismissRequest = { bookPendingDelete = null },
+            containerColor = extendedColors.panel,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Delete Downloaded Files?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove the downloaded audio files for \"${pendingBook.title}\" from this device? You can stream or re-download it from Plex while online.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        bookPendingDelete = null
+                        onDeleteDownload(pendingBook.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Delete", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { bookPendingDelete = null }) {
+                    Text("Cancel", color = extendedColors.muted)
+                }
+            }
+        )
+    }
+
+    // Confirm removing downloaded files for an artist
+    val pendingArtist = artistPendingDelete
+    if (pendingArtist != null) {
+        AlertDialog(
+            onDismissRequest = { artistPendingDelete = null },
+            containerColor = extendedColors.panel,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Delete Artist Downloads?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove all downloaded albums by \"${pendingArtist.name}\" from this device? You can stream or re-download them from Plex while online.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        artistPendingDelete = null
+                        onDeleteArtistDownloads(pendingArtist)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Delete All", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { artistPendingDelete = null }) {
+                    Text("Cancel", color = extendedColors.muted)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -612,20 +952,28 @@ private fun SourceFilterSegmentedBar(
 @Composable
 private fun ContentFilterSegmentedBar(
     selected: LibraryContentFilter,
-    onSelect: (LibraryContentFilter) -> Unit
+    musicViewMode: MusicViewMode,
+    onSelect: (LibraryContentFilter) -> Unit,
+    onSelectMusicViewMode: (MusicViewMode) -> Unit
 ) {
     val extendedColors = LocalPlexBookColors.current
-    val options = listOf(
+    var musicMenuExpanded by remember { mutableStateOf(false) }
+
+    val nonMusicOptions = listOf(
         LibraryContentFilter.ALL to "All",
-        LibraryContentFilter.AUDIOBOOKS to "Audiobooks",
-        LibraryContentFilter.MUSIC to "Music"
+        LibraryContentFilter.AUDIOBOOKS to "Audiobooks"
+    )
+    val musicModeOptions = listOf(
+        Triple(MusicViewMode.ARTISTS, "Artists", Icons.Rounded.Person),
+        Triple(MusicViewMode.ALBUMS, "Albums", Icons.Rounded.Album),
+        Triple(MusicViewMode.PLAYLISTS, "Playlists", Icons.AutoMirrored.Rounded.QueueMusic)
     )
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        options.forEach { option ->
+        nonMusicOptions.forEach { option ->
             val filter = option.first
             val label = option.second
             val isSelected = filter == selected
@@ -650,13 +998,6 @@ private fun ContentFilterSegmentedBar(
                             tint = if (isSelected) extendedColors.accentDark else extendedColors.muted,
                             modifier = Modifier.size(14.dp)
                         )
-                    } else if (filter == LibraryContentFilter.MUSIC) {
-                        Icon(
-                            imageVector = Icons.Rounded.LibraryMusic,
-                            contentDescription = null,
-                            tint = if (isSelected) extendedColors.accentDark else extendedColors.muted,
-                            modifier = Modifier.size(14.dp)
-                        )
                     }
                     Text(
                         text = label,
@@ -668,6 +1009,309 @@ private fun ContentFilterSegmentedBar(
                 }
             }
         }
+
+        // Music button with anchored Artists / Albums / Playlists dropdown
+        val isMusicSelected = selected == LibraryContentFilter.MUSIC
+        Box {
+            Surface(
+                onClick = {
+                    if (!isMusicSelected) {
+                        onSelect(LibraryContentFilter.MUSIC)
+                    }
+                    musicMenuExpanded = true
+                },
+                shape = RoundedCornerShape(8.dp),
+                color = if (isMusicSelected) extendedColors.accentLight else extendedColors.panel,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isMusicSelected) extendedColors.accent else extendedColors.border
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 11.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LibraryMusic,
+                        contentDescription = null,
+                        tint = if (isMusicSelected) extendedColors.accentDark else extendedColors.muted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Music",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isMusicSelected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (isMusicSelected) extendedColors.accentDark else MaterialTheme.colorScheme.onSurface
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select music view",
+                        tint = if (isMusicSelected) extendedColors.accentDark else extendedColors.muted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = musicMenuExpanded,
+                onDismissRequest = { musicMenuExpanded = false },
+                containerColor = extendedColors.panel
+            ) {
+                musicModeOptions.forEach { option ->
+                    val mode = option.first
+                    val label = option.second
+                    val icon = option.third
+                    val isModeSelected = mode == musicViewMode
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isModeSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (isModeSelected) {
+                                    extendedColors.accentDark
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (isModeSelected) extendedColors.accentDark else extendedColors.muted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = if (isModeSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = extendedColors.accentDark,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = if (isModeSelected) {
+                            Modifier.background(extendedColors.accentLight)
+                        } else {
+                            Modifier
+                        },
+                        onClick = {
+                            musicMenuExpanded = false
+                            onSelectMusicViewMode(mode)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistCard(
+    artist: ArtistGroup,
+    downloads: Map<String, DownloadProgress>,
+    isOnline: Boolean,
+    onClick: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onCancelDownloadClick: () -> Unit,
+    onDeleteDownloadClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = LocalPlexBookColors.current
+    val plexAlbums = artist.albums.map { it.book }.filter { it.source == BookSource.PLEX }
+    val activeDownloads = plexAlbums.mapNotNull { album ->
+        downloads[album.id]?.takeIf {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+        }
+    }
+    val isDownloading = activeDownloads.isNotEmpty()
+    val downloadedCount = plexAlbums.count { it.isDownloaded }
+    val allDownloaded = plexAlbums.isNotEmpty() && downloadedCount == plexAlbums.size
+    val anyDownloaded = downloadedCount > 0
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = extendedColors.panel
+        ),
+        border = BorderStroke(0.5.dp, extendedColors.border.copy(alpha = 0.65f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .background(extendedColors.artworkBackground),
+                contentAlignment = Alignment.Center
+            ) {
+                if (artist.thumbUrl != null) {
+                    AsyncImage(
+                        model = artist.thumbUrl,
+                        contentDescription = artist.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = extendedColors.muted.copy(alpha = 0.45f),
+                        modifier = Modifier.size(48.dp)
+                    )
+                }
+
+                if (plexAlbums.isNotEmpty()) {
+                    when {
+                        isDownloading -> {
+                            Surface(
+                                onClick = onCancelDownloadClick,
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = extendedColors.accent
+                                    )
+                                }
+                            }
+                        }
+
+                        allDownloaded -> {
+                            Surface(
+                                onClick = onDeleteDownloadClick,
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.OfflinePin,
+                                        contentDescription = "Manage downloads for ${artist.name}",
+                                        tint = extendedColors.downloadedText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        isOnline -> {
+                            Surface(
+                                onClick = onDownloadClick,
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "Download all albums by ${artist.name}",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        anyDownloaded -> {
+                            Surface(
+                                onClick = onDeleteDownloadClick,
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.OfflinePin,
+                                        contentDescription = "Manage downloads for ${artist.name}",
+                                        tint = extendedColors.downloadedText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = artist.name,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 18.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${artist.albumCount} ${if (artist.albumCount == 1) "album" else "albums"}",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    ),
+                    color = extendedColors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                val statusText = when {
+                    isDownloading -> "DOWNLOADING..."
+                    allDownloaded -> "DOWNLOADED"
+                    anyDownloaded -> "$downloadedCount/${plexAlbums.size} DOWNLOADED"
+                    else -> "ARTIST"
+                }
+                val statusColor = when {
+                    isDownloading -> extendedColors.accentDark
+                    anyDownloaded -> extendedColors.downloadedText
+                    else -> extendedColors.accentDark
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = statusColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -676,11 +1320,17 @@ private fun LibraryEmptyState(
     isOnline: Boolean,
     isPlexConnected: Boolean,
     hasSearchOrFilter: Boolean,
+    contentFilter: LibraryContentFilter,
+    musicViewMode: MusicViewMode,
     onConnectPlex: () -> Unit,
     onAddLocal: () -> Unit,
     onClearFilters: () -> Unit
 ) {
     val extendedColors = LocalPlexBookColors.current
+    val isPlaylistsEmpty = contentFilter == LibraryContentFilter.MUSIC && musicViewMode == MusicViewMode.PLAYLISTS
+    val isArtistsEmpty = contentFilter == LibraryContentFilter.MUSIC && musicViewMode == MusicViewMode.ARTISTS
+    val isAlbumsEmpty = contentFilter == LibraryContentFilter.MUSIC && musicViewMode == MusicViewMode.ALBUMS
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -689,7 +1339,12 @@ private fun LibraryEmptyState(
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
-            imageVector = Icons.Rounded.Headphones,
+            imageVector = when {
+                isPlaylistsEmpty -> Icons.AutoMirrored.Rounded.QueueMusic
+                isArtistsEmpty -> Icons.Rounded.Person
+                isAlbumsEmpty -> Icons.Rounded.Album
+                else -> Icons.Rounded.Headphones
+            },
             contentDescription = null,
             tint = extendedColors.accent.copy(alpha = 0.75f),
             modifier = Modifier.size(60.dp)
@@ -697,6 +1352,10 @@ private fun LibraryEmptyState(
         Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = when {
+                isPlaylistsEmpty && !isOnline -> "No locally stored playlists"
+                isPlaylistsEmpty -> "No playlists found"
+                isArtistsEmpty -> "No matching artists"
+                isAlbumsEmpty -> "No matching albums"
                 hasSearchOrFilter -> "No matching audiobooks"
                 !isOnline -> "No locally stored audiobooks"
                 else -> "Your audiobook library is empty"
@@ -709,6 +1368,8 @@ private fun LibraryEmptyState(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = when {
+                isPlaylistsEmpty && !isOnline -> "Download a Plex playlist while online to listen offline."
+                isPlaylistsEmpty -> "Create an audio playlist in Plex and tap refresh, or switch filters."
                 hasSearchOrFilter -> "Try clearing your search or switching source filters."
                 !isOnline -> "Download Plex audiobooks while online or import local audio files to listen offline."
                 else -> "Connect your Plex Media Server or import local audio files and folders."

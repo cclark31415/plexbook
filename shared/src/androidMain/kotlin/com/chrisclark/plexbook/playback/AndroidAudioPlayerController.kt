@@ -10,6 +10,7 @@ import androidx.media3.session.SessionToken
 import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.PlaybackState
+import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
 import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.platform.AudioPlayerController
 import com.google.common.util.concurrent.ListenableFuture
@@ -31,7 +32,7 @@ class AndroidAudioPlayerController(
     private var controllerDeferred = CompletableDeferred<MediaController>()
 
     override val playbackState: StateFlow<PlaybackState> = PlaybackStateHolder.state
-    override val spectrumBands: StateFlow<FloatArray> = SpectrumDataBus.bands
+    override val spectrumBands: StateFlow<SpectrumSnapshot> = SpectrumDataBus.bands
 
     private fun ensureController(): CompletableDeferred<MediaController> {
         if (controllerFuture == null) {

@@ -23,6 +23,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,23 +44,36 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.chrisclark.plexbook.domain.model.Chapter
+import com.chrisclark.plexbook.domain.model.DownloadProgress
+import com.chrisclark.plexbook.domain.model.DownloadStatus
+import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.util.TimeFormatter
 import com.chrisclark.plexbook.ui.theme.LocalPlexBookColors
 
 /**
- * Custom Chapter Selection Modal Window matching plexbook_capacitor `#chapterModal`:
- * centered modal overlay with gold "Select Chapter" title, prominent top-right X close button,
- * and bordered chapter rows highlighting the active chapter in `--accent-light` + `--accent`.
+ * Custom Chapter / Track Selection Modal Window matching plexbook_capacitor `#chapterModal`:
+ * centered modal overlay with gold header, prominent top-right X close button,
+ * bordered rows highlighting the active chapter/track in `--accent-light` + `--accent`,
+ * and per-track download buttons for multi-track Plex albums and playlists.
  */
 @Composable
 fun ChapterSelectionSheet(
     chapters: List<Chapter>,
     currentChapterIndex: Int,
     onSelectChapter: (Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    title: String = "Select Chapter",
+    tracks: List<Track> = emptyList(),
+    trackDownloads: Map<String, DownloadProgress> = emptyMap(),
+    allowTrackDownload: Boolean = false,
+    isOnline: Boolean = true,
+    onDownloadTrack: ((String) -> Unit)? = null,
+    onCancelTrackDownload: ((String) -> Unit)? = null,
+    onDeleteTrackDownload: ((String) -> Unit)? = null
 ) {
     val extendedColors = LocalPlexBookColors.current
     val listState = rememberLazyListState()
+    val tracksByIndex = tracks.associateBy { it.trackIndex }
 
     LaunchedEffect(currentChapterIndex) {
         if (currentChapterIndex in chapters.indices) {
@@ -90,7 +106,7 @@ fun ChapterSelectionSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Select Chapter",
+                        text = title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold
@@ -103,7 +119,7 @@ fun ChapterSelectionSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close chapter modal",
+                            contentDescription = "Close modal",
                             tint = extendedColors.muted
                         )
                     }
@@ -121,7 +137,11 @@ fun ChapterSelectionSheet(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No chapters found for this audiobook.",
+                            text = if (allowTrackDownload) {
+                                "No tracks found."
+                            } else {
+                                "No chapters found for this audiobook."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = extendedColors.muted
                         )
@@ -147,6 +167,15 @@ fun ChapterSelectionSheet(
                             } else {
                                 extendedColors.border
                             }
+                            val matchedTrack = if (allowTrackDownload) {
+                                tracksByIndex[chapter.trackIndex]
+                            } else {
+                                null
+                            }
+                            val trackDl = matchedTrack?.id?.let { trackDownloads[it] }
+                            val isTrackDownloading = trackDl != null &&
+                                (trackDl.status == DownloadStatus.DOWNLOADING || trackDl.status == DownloadStatus.QUEUED)
+                            val isTrackDownloaded = matchedTrack != null && !matchedTrack.localUri.isNullOrBlank()
 
                             Row(
                                 modifier = Modifier
@@ -158,7 +187,7 @@ fun ChapterSelectionSheet(
                                         onSelectChapter(index)
                                         onDismiss()
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -171,12 +200,63 @@ fun ChapterSelectionSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Spacer(modifier = Modifier.width(12.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
+                                val timeDisplayMs = if (allowTrackDownload && matchedTrack != null && chapter.startOffsetMs == 0L && matchedTrack.durationMs > 0L) {
+                                    matchedTrack.durationMs
+                                } else {
+                                    chapter.startOffsetMs
+                                }
                                 Text(
-                                    text = TimeFormatter.formatDurationMs(chapter.startOffsetMs),
+                                    text = TimeFormatter.formatDurationMs(timeDisplayMs),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = extendedColors.muted
                                 )
+
+                                if (matchedTrack != null) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    when {
+                                        isTrackDownloading -> {
+                                            IconButton(
+                                                onClick = { onCancelTrackDownload?.invoke(matchedTrack.id) },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = extendedColors.accent
+                                                )
+                                            }
+                                        }
+
+                                        isTrackDownloaded -> {
+                                            IconButton(
+                                                onClick = { onDeleteTrackDownload?.invoke(matchedTrack.id) },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OfflinePin,
+                                                    contentDescription = "Remove downloaded song",
+                                                    tint = extendedColors.downloadedText,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+
+                                        isOnline && onDownloadTrack != null -> {
+                                            IconButton(
+                                                onClick = { onDownloadTrack(matchedTrack.id) },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Download,
+                                                    contentDescription = "Download ${matchedTrack.title}",
+                                                    tint = extendedColors.accentDark,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

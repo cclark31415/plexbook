@@ -59,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +85,8 @@ import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.DownloadStatus
 import com.chrisclark.plexbook.domain.model.ProgressScope
+import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
+import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.util.ChapterTimeCalculator
 import com.chrisclark.plexbook.domain.util.TimeFormatter
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
@@ -92,11 +95,12 @@ import com.chrisclark.plexbook.ui.components.OfflineBanner
 import com.chrisclark.plexbook.ui.components.SpectrumCanvas
 import com.chrisclark.plexbook.ui.theme.LocalPlexBookColors
 import com.chrisclark.plexbook.ui.theme.WarmLightText
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun PlayerScreen(
     uiState: PlayerUiState,
-    spectrumBands: FloatArray,
+    spectrumBandsFlow: StateFlow<SpectrumSnapshot>,
     layoutInfo: AdaptiveLayoutInfo,
     onBack: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -113,7 +117,10 @@ fun PlayerScreen(
     onDownloadBook: () -> Unit,
     onCancelDownload: (String) -> Unit,
     onDeleteDownload: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDownloadTrack: (String) -> Unit = {},
+    onCancelTrackDownload: (String) -> Unit = {},
+    onDeleteTrackDownload: (String) -> Unit = {}
 ) {
     val extendedColors = LocalPlexBookColors.current
     val playback = uiState.playbackState
@@ -122,6 +129,7 @@ fun PlayerScreen(
     var showChapterSheet by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showDeleteDownloadConfirm by remember { mutableStateOf(false) }
+    var trackPendingDelete by remember { mutableStateOf<Track?>(null) }
 
     Column(
         modifier = modifier
@@ -284,7 +292,7 @@ fun PlayerScreen(
                             ArtworkOrSpectrumBox(
                                 book = book,
                                 showSpectrum = uiState.preferences.spectrumEnabled,
-                                spectrumBands = spectrumBands,
+                                spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
                                 onToggleSpectrum = onToggleSpectrum,
                                 modifier = Modifier
@@ -297,6 +305,9 @@ fun PlayerScreen(
                             ) {
                                 BookHeaderMeta(
                                     book = book,
+                                    downloadedTrackCount = uiState.downloadedTrackCount,
+                                    totalTrackCount = uiState.effectiveTracks.size,
+                                    areAllTracksDownloaded = uiState.areAllTracksDownloaded,
                                     isWide = true,
                                     textAlign = TextAlign.Start,
                                     onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
@@ -341,7 +352,10 @@ fun PlayerScreen(
                                     onOpenChapters = { showChapterSheet = true },
                                     onOpenSpeed = { showSpeedDialog = true },
                                     onDownloadBook = onDownloadBook,
-                                    onCancelDownload = { onCancelDownload(book.id) }
+                                    onCancelDownload = { onCancelDownload(book.id) },
+                                    onDownloadTrack = onDownloadTrack,
+                                    onCancelTrackDownload = onCancelTrackDownload,
+                                    onPromptDeleteTrack = { trackPendingDelete = it }
                                 )
                             }
                         }
@@ -373,7 +387,7 @@ fun PlayerScreen(
                             ArtworkOrSpectrumBox(
                                 book = book,
                                 showSpectrum = uiState.preferences.spectrumEnabled,
-                                spectrumBands = spectrumBands,
+                                spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
                                 onToggleSpectrum = onToggleSpectrum,
                                 modifier = Modifier
@@ -394,6 +408,9 @@ fun PlayerScreen(
                         ) {
                             BookHeaderMeta(
                                 book = book,
+                                downloadedTrackCount = uiState.downloadedTrackCount,
+                                totalTrackCount = uiState.effectiveTracks.size,
+                                areAllTracksDownloaded = uiState.areAllTracksDownloaded,
                                 isWide = true,
                                 textAlign = TextAlign.Start,
                                 onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
@@ -412,7 +429,10 @@ fun PlayerScreen(
                                 onOpenChapters = { showChapterSheet = true },
                                 onOpenSpeed = { showSpeedDialog = true },
                                 onDownloadBook = onDownloadBook,
-                                onCancelDownload = { onCancelDownload(book.id) }
+                                onCancelDownload = { onCancelDownload(book.id) },
+                                onDownloadTrack = onDownloadTrack,
+                                onCancelTrackDownload = onCancelTrackDownload,
+                                onPromptDeleteTrack = { trackPendingDelete = it }
                             )
                         }
                     }
@@ -439,7 +459,7 @@ fun PlayerScreen(
                     ArtworkOrSpectrumBox(
                         book = book,
                         showSpectrum = uiState.preferences.spectrumEnabled,
-                        spectrumBands = spectrumBands,
+                        spectrumBandsFlow = spectrumBandsFlow,
                         isPlaying = playback.isPlaying,
                         onToggleSpectrum = onToggleSpectrum,
                         modifier = Modifier.size(compactArtSize)
@@ -447,6 +467,9 @@ fun PlayerScreen(
 
                     BookHeaderMeta(
                         book = book,
+                        downloadedTrackCount = uiState.downloadedTrackCount,
+                        totalTrackCount = uiState.effectiveTracks.size,
+                        areAllTracksDownloaded = uiState.areAllTracksDownloaded,
                         isWide = false,
                         textAlign = TextAlign.Center,
                         onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
@@ -466,20 +489,41 @@ fun PlayerScreen(
                         onOpenChapters = { showChapterSheet = true },
                         onOpenSpeed = { showSpeedDialog = true },
                         onDownloadBook = onDownloadBook,
-                        onCancelDownload = { onCancelDownload(book.id) }
+                        onCancelDownload = { onCancelDownload(book.id) },
+                        onDownloadTrack = onDownloadTrack,
+                        onCancelTrackDownload = onCancelTrackDownload,
+                        onPromptDeleteTrack = { trackPendingDelete = it }
                     )
                 }
             }
         }
     }
 
-    // Chapter Selection Modal (`#chapterModal`)
-    if (showChapterSheet) {
+    // Chapter / Track Selection Modal (`#chapterModal`)
+    if (showChapterSheet && book != null) {
+        val isMusicOrPlaylist = book.isMusicLibraryItem || book.isPlaylistItem
+        val allowTrackDownloads = book.source == BookSource.PLEX &&
+            (isMusicOrPlaylist || uiState.effectiveTracks.size > 1)
         ChapterSelectionSheet(
             chapters = playback.chapters,
             currentChapterIndex = playback.currentChapterIndex,
             onSelectChapter = onSelectChapter,
-            onDismiss = { showChapterSheet = false }
+            onDismiss = { showChapterSheet = false },
+            title = if (isMusicOrPlaylist) "Tracks" else "Select Chapter",
+            tracks = uiState.effectiveTracks,
+            trackDownloads = uiState.trackDownloads,
+            allowTrackDownload = allowTrackDownloads,
+            isOnline = uiState.isOnline,
+            onDownloadTrack = onDownloadTrack,
+            onCancelTrackDownload = onCancelTrackDownload,
+            onDeleteTrackDownload = { trackId ->
+                val target = uiState.effectiveTracks.firstOrNull { it.id == trackId }
+                if (target != null) {
+                    trackPendingDelete = target
+                } else {
+                    onDeleteTrackDownload(trackId)
+                }
+            }
         )
     }
 
@@ -492,6 +536,49 @@ fun PlayerScreen(
                 showSpeedDialog = false
             },
             onDismiss = { showSpeedDialog = false }
+        )
+    }
+
+    // Permanent Deletion Confirmation Dialog for Single Downloaded Song
+    val pendingTrack = trackPendingDelete
+    if (pendingTrack != null) {
+        AlertDialog(
+            onDismissRequest = { trackPendingDelete = null },
+            containerColor = extendedColors.panel,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Delete Downloaded Song?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove the downloaded file for \"${pendingTrack.title}\" from this device? You can stream or re-download it from Plex while online.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        trackPendingDelete = null
+                        onDeleteTrackDownload(pendingTrack.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Delete Song", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { trackPendingDelete = null }) {
+                    Text("Cancel", color = extendedColors.muted)
+                }
+            }
         )
     }
 
@@ -542,7 +629,7 @@ fun PlayerScreen(
 private fun ArtworkOrSpectrumBox(
     book: Book,
     showSpectrum: Boolean,
-    spectrumBands: FloatArray,
+    spectrumBandsFlow: StateFlow<SpectrumSnapshot>,
     isPlaying: Boolean,
     onToggleSpectrum: () -> Unit,
     modifier: Modifier = Modifier
@@ -559,8 +646,9 @@ private fun ArtworkOrSpectrumBox(
         contentAlignment = Alignment.Center
     ) {
         if (showSpectrum) {
+            val spectrumSnapshot by spectrumBandsFlow.collectAsState()
             SpectrumCanvas(
-                bands = spectrumBands,
+                snapshot = spectrumSnapshot,
                 isPlaying = isPlaying,
                 modifier = Modifier.fillMaxSize()
             )
@@ -588,6 +676,9 @@ private fun ArtworkOrSpectrumBox(
 @Composable
 private fun BookHeaderMeta(
     book: Book,
+    downloadedTrackCount: Int,
+    totalTrackCount: Int,
+    areAllTracksDownloaded: Boolean,
     isWide: Boolean,
     textAlign: TextAlign,
     onPromptDeleteDownload: () -> Unit
@@ -625,6 +716,9 @@ private fun BookHeaderMeta(
         Spacer(modifier = Modifier.height(8.dp))
         PlayerSourceBadge(
             book = book,
+            downloadedTrackCount = downloadedTrackCount,
+            totalTrackCount = totalTrackCount,
+            areAllTracksDownloaded = areAllTracksDownloaded,
             onPromptDeleteDownload = onPromptDeleteDownload
         )
     }
@@ -632,16 +726,22 @@ private fun BookHeaderMeta(
 
 /**
  * Matches `.player-source-badge` in plexbook_capacitor:
- * - Downloaded Plex: green translucent pill ("DOWNLOADED • PLAYING LOCALLY"), clickable to delete
+ * - Downloaded Plex: green translucent pill ("DOWNLOADED • PLAYING LOCALLY" or "X/Y SONGS DOWNLOADED"), clickable to delete
  * - Streaming Plex: amber translucent pill ("STREAMING FROM PLEX")
  * - Local file: subtle neutral pill ("LOCAL FILE")
  */
 @Composable
 private fun PlayerSourceBadge(
     book: Book,
+    downloadedTrackCount: Int,
+    totalTrackCount: Int,
+    areAllTracksDownloaded: Boolean,
     onPromptDeleteDownload: () -> Unit
 ) {
     val extendedColors = LocalPlexBookColors.current
+    val hasPartialDownloads = totalTrackCount > 1 &&
+        downloadedTrackCount > 0 &&
+        !areAllTracksDownloaded
 
     when {
         book.source == BookSource.LOCAL -> {
@@ -663,7 +763,7 @@ private fun PlayerSourceBadge(
             }
         }
 
-        book.isDownloaded -> {
+        areAllTracksDownloaded || downloadedTrackCount > 0 -> {
             Surface(
                 onClick = onPromptDeleteDownload,
                 shape = RoundedCornerShape(20.dp),
@@ -682,7 +782,11 @@ private fun PlayerSourceBadge(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "DOWNLOADED • PLAYING LOCALLY",
+                        text = if (hasPartialDownloads) {
+                            "$downloadedTrackCount/$totalTrackCount SONGS DOWNLOADED"
+                        } else {
+                            "DOWNLOADED • PLAYING LOCALLY"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -730,7 +834,10 @@ private fun PlayerControlsSection(
     onOpenChapters: () -> Unit,
     onOpenSpeed: () -> Unit,
     onDownloadBook: () -> Unit,
-    onCancelDownload: () -> Unit
+    onCancelDownload: () -> Unit,
+    onDownloadTrack: (String) -> Unit,
+    onCancelTrackDownload: (String) -> Unit,
+    onPromptDeleteTrack: (Track) -> Unit
 ) {
     val playback = uiState.playbackState
     val book = playback.book
@@ -943,16 +1050,18 @@ private fun PlayerControlsSection(
                 }
             }
 
-            // CHAPTER picker button
+            // CHAPTER / TRACK picker button
+            val isMusicOrPlaylist = book != null && (book.isMusicLibraryItem || book.isPlaylistItem)
+            val pickerHeaderPrefix = if (isMusicOrPlaylist) "TRACK" else "CHAPTER"
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = if (playback.chapters.isNotEmpty()) {
-                        "CHAPTER (${playback.currentChapterIndex + 1}/${playback.chapters.size})"
+                        "$pickerHeaderPrefix (${playback.currentChapterIndex + 1}/${playback.chapters.size})"
                     } else {
-                        "CHAPTER"
+                        pickerHeaderPrefix
                     },
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.sp,
@@ -976,7 +1085,8 @@ private fun PlayerControlsSection(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = playback.currentChapter?.title ?: "Select Chapter",
+                            text = playback.currentChapter?.title
+                                ?: if (isMusicOrPlaylist) "Select Track" else "Select Chapter",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -987,7 +1097,7 @@ private fun PlayerControlsSection(
                         Spacer(modifier = Modifier.width(6.dp))
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Open chapter list",
+                            contentDescription = if (isMusicOrPlaylist) "Open track list" else "Open chapter list",
                             tint = extendedColors.muted,
                             modifier = Modifier.size(18.dp)
                         )
@@ -996,14 +1106,33 @@ private fun PlayerControlsSection(
             }
         }
 
-        // Download CTA / Progress for non-downloaded Plex books
-        if (book != null && book.source == BookSource.PLEX && !book.isDownloaded) {
+        // Download CTA / Progress for Plex books, albums, playlists & individual songs
+        val currentTrack = uiState.currentTrackWithLiveDownload
+        val currentTrackDownload = currentTrack?.id?.let { uiState.trackDownloads[it] }
+        val isActiveBookDownload = uiState.activeDownload?.status == DownloadStatus.DOWNLOADING ||
+            uiState.activeDownload?.status == DownloadStatus.QUEUED
+        val isActiveTrackDownload = currentTrackDownload?.status == DownloadStatus.DOWNLOADING ||
+            currentTrackDownload?.status == DownloadStatus.QUEUED
+        val shouldShowDownloadSection = book != null &&
+            book.source == BookSource.PLEX &&
+            (!uiState.areAllTracksDownloaded || isActiveBookDownload || isActiveTrackDownload)
+
+        if (shouldShowDownloadSection) {
             Spacer(modifier = Modifier.height(14.dp))
             PlayerDownloadAction(
+                book = book,
+                downloadedTrackCount = uiState.downloadedTrackCount,
+                totalTrackCount = uiState.effectiveTracks.size,
                 downloadProgress = uiState.activeDownload,
+                currentTrack = currentTrack,
+                currentTrackDownload = currentTrackDownload,
                 isOnline = uiState.isOnline,
+                isWide = isWide,
                 onDownload = onDownloadBook,
-                onCancelDownload = onCancelDownload
+                onCancelDownload = onCancelDownload,
+                onDownloadTrack = onDownloadTrack,
+                onCancelTrackDownload = onCancelTrackDownload,
+                onPromptDeleteTrack = onPromptDeleteTrack
             )
         }
     }
@@ -1041,14 +1170,37 @@ private fun SkipPillButton(
 
 @Composable
 private fun PlayerDownloadAction(
+    book: Book,
+    downloadedTrackCount: Int,
+    totalTrackCount: Int,
     downloadProgress: DownloadProgress?,
+    currentTrack: Track?,
+    currentTrackDownload: DownloadProgress?,
     isOnline: Boolean,
+    isWide: Boolean,
     onDownload: () -> Unit,
-    onCancelDownload: () -> Unit
+    onCancelDownload: () -> Unit,
+    onDownloadTrack: (String) -> Unit,
+    onCancelTrackDownload: (String) -> Unit,
+    onPromptDeleteTrack: (Track) -> Unit
 ) {
     val extendedColors = LocalPlexBookColors.current
     val isDownloading = downloadProgress != null &&
         (downloadProgress.status == DownloadStatus.DOWNLOADING || downloadProgress.status == DownloadStatus.QUEUED)
+    val isTrackDownloading = currentTrackDownload != null &&
+        (currentTrackDownload.status == DownloadStatus.DOWNLOADING || currentTrackDownload.status == DownloadStatus.QUEUED)
+    val showIndividualSongButton = (book.isMusicLibraryItem || book.isPlaylistItem) &&
+        totalTrackCount > 1 &&
+        currentTrack != null
+    val isCurrentTrackDownloaded = !currentTrack?.localUri.isNullOrBlank()
+
+    val fullDownloadLabel = when {
+        book.isPlaylistItem && downloadedTrackCount > 0 -> "Download All Songs"
+        book.isPlaylistItem -> "Download Playlist"
+        book.isMusicLibraryItem && downloadedTrackCount > 0 -> "Download All Songs"
+        book.isMusicLibraryItem -> "Download Album"
+        else -> "Download"
+    }
 
     if (isDownloading) {
         Surface(
@@ -1102,28 +1254,132 @@ private fun PlayerDownloadAction(
                 )
             }
         }
-    } else if (isOnline) {
-        // Plex Gold pill Download button matching `.btn-download`
-        Button(
-            onClick = onDownload,
-            shape = RoundedCornerShape(50),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = extendedColors.accent,
-                contentColor = WarmLightText
-            )
+    } else if (isOnline || isTrackDownloading || isCurrentTrackDownloaded) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (isWide) {
+                Arrangement.spacedBy(10.dp, Alignment.Start)
+            } else {
+                Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+            },
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Download,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "Download",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold
-            )
+            if (isOnline) {
+                // Plex Gold pill Download button matching `.btn-download`
+                Button(
+                    onClick = onDownload,
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = extendedColors.accent,
+                        contentColor = WarmLightText
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = fullDownloadLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (showIndividualSongButton) {
+                when {
+                    isTrackDownloading -> {
+                        Surface(
+                            onClick = { onCancelTrackDownload(currentTrack.id) },
+                            shape = RoundedCornerShape(50),
+                            color = extendedColors.panel,
+                            border = BorderStroke(1.dp, extendedColors.accent)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = extendedColors.accent
+                                )
+                                val pct = (currentTrackDownload.progressFraction * 100).toInt()
+                                Text(
+                                    text = if (currentTrackDownload.status == DownloadStatus.QUEUED) {
+                                        "Queued..."
+                                    } else {
+                                        "Song $pct%"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = extendedColors.accentDark
+                                )
+                            }
+                        }
+                    }
+
+                    isCurrentTrackDownloaded -> {
+                        Surface(
+                            onClick = { onPromptDeleteTrack(currentTrack) },
+                            shape = RoundedCornerShape(50),
+                            color = extendedColors.downloadedBadgeBg,
+                            border = BorderStroke(1.dp, extendedColors.downloadedBadgeBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OfflinePin,
+                                    contentDescription = "Manage downloaded song",
+                                    tint = extendedColors.downloadedText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Song Saved",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = extendedColors.downloadedText
+                                )
+                            }
+                        }
+                    }
+
+                    isOnline -> {
+                        Surface(
+                            onClick = { onDownloadTrack(currentTrack.id) },
+                            shape = RoundedCornerShape(50),
+                            color = extendedColors.panel,
+                            border = BorderStroke(1.dp, extendedColors.border)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Download current song",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "This Song",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

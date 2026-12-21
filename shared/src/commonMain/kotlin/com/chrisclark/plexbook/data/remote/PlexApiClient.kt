@@ -33,7 +33,7 @@ class PlexApiClient(
 ) {
     companion object {
         private const val PLEX_PRODUCT = "PlexBook"
-        private const val PLEX_VERSION = "2.0.0"
+        private const val PLEX_VERSION = "2.1.0"
         const val GITHUB_ISSUES_URL = "https://github.com/cclark31415/plexbook/issues"
         private const val GITHUB_LATEST_RELEASE_URL =
             "https://api.github.com/repos/cclark31415/plexbook/releases/latest"
@@ -181,6 +181,30 @@ class PlexApiClient(
         }
         if (!response.status.isSuccess()) {
             throw IllegalStateException("Failed to fetch audiobooks (${response.status.value})")
+        }
+        val body: PlexMetadataResponseDto = response.body()
+        return body.mediaContainer.metadata
+    }
+
+    suspend fun getAudioPlaylists(serverUrl: String, token: String): List<PlexMetadataDto> {
+        val response = httpClient.get("${serverUrl.trimEnd('/')}/playlists?playlistType=audio") {
+            applyPlexHeaders(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw IllegalStateException("Failed to fetch playlists (${response.status.value})")
+        }
+        val body: PlexMetadataResponseDto = response.body()
+        return body.mediaContainer.metadata.filter {
+            it.playlistType.isNullOrBlank() || it.playlistType.equals("audio", ignoreCase = true)
+        }
+    }
+
+    suspend fun getPlaylistItems(serverUrl: String, ratingKey: String, token: String): List<PlexMetadataDto> {
+        val response = httpClient.get("${serverUrl.trimEnd('/')}/playlists/$ratingKey/items") {
+            applyPlexHeaders(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw IllegalStateException("Failed to fetch playlist items (${response.status.value})")
         }
         val body: PlexMetadataResponseDto = response.body()
         return body.mediaContainer.metadata

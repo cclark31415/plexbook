@@ -5,14 +5,17 @@ import androidx.lifecycle.viewModelScope
 import com.chrisclark.plexbook.data.prefs.PreferencesRepository
 import com.chrisclark.plexbook.data.remote.PlexApiClient
 import com.chrisclark.plexbook.domain.model.AppPreferences
+import com.chrisclark.plexbook.domain.model.ArtistGroup
 import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.BookWithProgress
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.MusicViewMode
 import com.chrisclark.plexbook.domain.model.PlexLibrarySection
 import com.chrisclark.plexbook.domain.model.PlexServer
 import com.chrisclark.plexbook.domain.model.SourceFilter
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
+import com.chrisclark.plexbook.domain.util.SortKey
 import com.chrisclark.plexbook.platform.DownloadController
 import com.chrisclark.plexbook.platform.ExternalBrowserLauncher
 import com.chrisclark.plexbook.platform.LocalFileImporter
@@ -48,10 +51,13 @@ data class PlexAuthDialogState(
 
 data class LibraryUiState(
     val books: List<BookWithProgress> = emptyList(),
+    val artists: List<ArtistGroup> = emptyList(),
+    val selectedArtistName: String? = null,
     val totalLibraryCount: Int = 0,
     val searchQuery: String = "",
     val sourceFilter: SourceFilter = SourceFilter.ALL,
     val contentFilter: LibraryContentFilter = LibraryContentFilter.ALL,
+    val musicViewMode: MusicViewMode = MusicViewMode.ALBUMS,
     val showContentFilter: Boolean = false,
     val isOnline: Boolean = true,
     val isRefreshing: Boolean = false,
@@ -71,8 +77,7 @@ class LibraryViewModel(
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
-    private val _sourceFilter = MutableStateFlow(SourceFilter.ALL)
-    private val _contentFilter = MutableStateFlow(LibraryContentFilter.ALL)
+    private val _selectedArtistName = MutableStateFlow<String?>(null)
     private val _isRefreshing = MutableStateFlow(false)
     private val _plexAuth = MutableStateFlow(PlexAuthDialogState())
 
@@ -85,10 +90,13 @@ class LibraryViewModel(
         combine(
             libraryRepository.observeAllBooks(),
             _searchQuery,
-            _sourceFilter,
-            _contentFilter,
+            _selectedArtistName,
+            preferencesRepository.preferences,
             networkMonitor.isOnline
-        ) { allBooks, query, sourceFilter, contentFilter, online ->
+        ) { allBooks, query, selectedArtist, prefs, online ->
+            val sourceFilter = prefs.sourceFilter
+            val contentFilter = prefs.contentFilter
+            val musicViewMode = prefs.musicViewMode
             val plexBooks = allBooks.asSequence()
                 .map { it.book }
                 .filter { it.source == BookSource.PLEX }
@@ -96,10 +104,18 @@ class LibraryViewModel(
             val showContentFilter = plexBooks.any { it.isAudiobookLibraryItem } &&
                 plexBooks.any { it.isMusicLibraryItem }
             val effectiveContentFilter = if (showContentFilter) contentFilter else LibraryContentFilter.ALL
+            val effectiveSelectedArtist = if (
+                effectiveContentFilter == LibraryContentFilter.MUSIC &&
+                musicViewMode == MusicViewMode.ARTISTS
+            ) {
+                selectedArtist
+            } else {
+                null
+            }
 
-            val filtered = allBooks.filter { item ->
+            fun matchesConnectivity(item: BookWithProgress): Boolean {
                 val book = item.book
-                val matchesConnectivity = if (!online) {
+                return if (!online) {
                     book.isLocallyAvailable
                 } else {
                     when (sourceFilter) {
@@ -108,43 +124,92 @@ class LibraryViewModel(
                         SourceFilter.LOCAL -> book.isLocallyAvailable
                     }
                 }
-                val matchesContentType = when (effectiveContentFilter) {
-                    LibraryContentFilter.ALL -> true
-                    LibraryContentFilter.AUDIOBOOKS -> book.isAudiobookLibraryItem
-                    LibraryContentFilter.MUSIC -> book.isMusicLibraryItem
-                }
-                val q = query.trim()
-                val matchesQuery = q.isEmpty() ||
-                    book.title.contains(q, ignoreCase = true) ||
-                    book.author.contains(q, ignoreCase = true)
-                matchesConnectivity && matchesContentType && matchesQuery
             }
+
+            val q = query.trim()
+            fun matchesBookQuery(item: BookWithProgress): Boolean {
+                if (q.isEmpty()) return true
+                return item.book.title.contains(q, ignoreCase = true) ||
+                    item.book.author.contains(q, ignoreCase = true)
+            }
+
+            var artists: List<ArtistGroup> = emptyList()
+            val filteredBooks: List<BookWithProgress> = when (effectiveContentFilter) {
+                LibraryContentFilter.ALL -> allBooks.filter { item ->
+                    !item.book.isPlaylistItem && matchesConnectivity(item) && matchesBookQuery(item)
+                }
+
+                LibraryContentFilter.AUDIOBOOKS -> allBooks.filter { item ->
+                    item.book.isAudiobookLibraryItem && matchesConnectivity(item) && matchesBookQuery(item)
+                }
+
+                LibraryContentFilter.MUSIC -> when (musicViewMode) {
+                    MusicViewMode.ALBUMS -> allBooks.filter { item ->
+                        item.book.isMusicLibraryItem && matchesConnectivity(item) && matchesBookQuery(item)
+                    }
+
+                    MusicViewMode.PLAYLISTS -> allBooks.filter { item ->
+                        item.book.isPlaylistItem && matchesConnectivity(item) && matchesBookQuery(item)
+                    }
+
+                    MusicViewMode.ARTISTS -> {
+                        val musicAlbums = allBooks.filter { item ->
+                            item.book.isMusicLibraryItem && matchesConnectivity(item)
+                        }
+                        val allArtistGroups = groupAlbumsByArtist(musicAlbums)
+                        if (effectiveSelectedArtist != null) {
+                            artists = allArtistGroups
+                            val matchedGroup = allArtistGroups.firstOrNull {
+                                it.name.equals(effectiveSelectedArtist, ignoreCase = true)
+                            }
+                            matchedGroup?.albums.orEmpty().filter { matchesBookQuery(it) }
+                        } else {
+                            artists = if (q.isEmpty()) {
+                                allArtistGroups
+                            } else {
+                                allArtistGroups.filter { group ->
+                                    group.name.contains(q, ignoreCase = true) ||
+                                        group.albums.any { it.book.title.contains(q, ignoreCase = true) }
+                                }
+                            }
+                            emptyList()
+                        }
+                    }
+                }
+            }
+
             FilteredLibrarySnapshot(
-                books = filtered,
-                totalCount = allBooks.size,
+                books = filteredBooks,
+                artists = artists,
+                selectedArtistName = effectiveSelectedArtist,
+                totalCount = allBooks.count { !it.book.isPlaylistItem },
                 searchQuery = query,
                 sourceFilter = sourceFilter,
                 contentFilter = effectiveContentFilter,
+                musicViewMode = musicViewMode,
                 showContentFilter = showContentFilter,
-                isOnline = online
+                isOnline = online,
+                preferences = prefs
             )
         },
         _isRefreshing,
         downloadController.downloads,
-        preferencesRepository.preferences,
         _plexAuth
-    ) { snapshot, refreshing, downloads, prefs, auth ->
+    ) { snapshot, refreshing, downloads, auth ->
         LibraryUiState(
             books = snapshot.books,
+            artists = snapshot.artists,
+            selectedArtistName = snapshot.selectedArtistName,
             totalLibraryCount = snapshot.totalCount,
             searchQuery = snapshot.searchQuery,
             sourceFilter = snapshot.sourceFilter,
             contentFilter = snapshot.contentFilter,
+            musicViewMode = snapshot.musicViewMode,
             showContentFilter = snapshot.showContentFilter,
             isOnline = snapshot.isOnline,
             isRefreshing = refreshing,
             downloads = downloads,
-            preferences = prefs,
+            preferences = snapshot.preferences,
             plexAuth = auth
         )
     }.stateIn(
@@ -155,12 +220,16 @@ class LibraryViewModel(
 
     private data class FilteredLibrarySnapshot(
         val books: List<BookWithProgress>,
+        val artists: List<ArtistGroup>,
+        val selectedArtistName: String?,
         val totalCount: Int,
         val searchQuery: String,
         val sourceFilter: SourceFilter,
         val contentFilter: LibraryContentFilter,
+        val musicViewMode: MusicViewMode,
         val showContentFilter: Boolean,
-        val isOnline: Boolean
+        val isOnline: Boolean,
+        val preferences: AppPreferences
     )
 
     init {
@@ -191,11 +260,84 @@ class LibraryViewModel(
     }
 
     fun updateSourceFilter(filter: SourceFilter) {
-        _sourceFilter.value = filter
+        viewModelScope.launch {
+            preferencesRepository.setSourceFilter(filter)
+        }
     }
 
     fun updateContentFilter(filter: LibraryContentFilter) {
-        _contentFilter.value = filter
+        _selectedArtistName.value = null
+        viewModelScope.launch {
+            preferencesRepository.setContentFilter(filter)
+        }
+    }
+
+    fun selectMusicViewMode(mode: MusicViewMode) {
+        _selectedArtistName.value = null
+        viewModelScope.launch {
+            preferencesRepository.setContentFilter(LibraryContentFilter.MUSIC)
+            preferencesRepository.setMusicViewMode(mode)
+        }
+    }
+
+    fun selectArtist(artistName: String?) {
+        _selectedArtistName.value = artistName
+    }
+
+    fun downloadBook(bookId: String, title: String? = null) {
+        if (!networkMonitor.isOnline.value) {
+            _messages.tryEmit("Connect to the internet to download")
+            return
+        }
+        downloadController.enqueueDownload(bookId)
+        val label = title?.takeIf { it.isNotBlank() }?.let { "\"$it\"" } ?: "item"
+        _messages.tryEmit("Downloading $label...")
+    }
+
+    fun cancelDownload(bookId: String) {
+        downloadController.cancelDownload(bookId)
+        _messages.tryEmit("Download cancelled")
+    }
+
+    fun deleteDownloadedBook(bookId: String) {
+        viewModelScope.launch {
+            downloadController.deleteDownload(bookId)
+            _messages.tryEmit("Downloaded files removed")
+        }
+    }
+
+    fun downloadArtist(artist: ArtistGroup) {
+        if (!networkMonitor.isOnline.value) {
+            _messages.tryEmit("Connect to the internet to download")
+            return
+        }
+        val toDownload = artist.albums
+            .map { it.book }
+            .filter { it.source == BookSource.PLEX && !it.isDownloaded }
+        if (toDownload.isEmpty()) {
+            _messages.tryEmit("All albums by ${artist.name} are already downloaded")
+            return
+        }
+        toDownload.forEach { downloadController.enqueueDownload(it.id) }
+        val countLabel = if (toDownload.size == 1) "1 album" else "${toDownload.size} albums"
+        _messages.tryEmit("Downloading $countLabel by ${artist.name}...")
+    }
+
+    fun cancelArtistDownloads(artist: ArtistGroup) {
+        artist.albums.forEach { downloadController.cancelDownload(it.book.id) }
+        _messages.tryEmit("Cancelled downloads for ${artist.name}")
+    }
+
+    fun deleteArtistDownloads(artist: ArtistGroup) {
+        viewModelScope.launch {
+            val downloaded = artist.albums
+                .map { it.book }
+                .filter { it.source == BookSource.PLEX && it.isDownloaded }
+            downloaded.forEach { downloadController.deleteDownload(it.id) }
+            if (downloaded.isNotEmpty()) {
+                _messages.tryEmit("Removed downloads for ${artist.name}")
+            }
+        }
     }
 
     fun refreshLibrary(silent: Boolean = false) {
@@ -432,4 +574,27 @@ class LibraryViewModel(
         pinPollJob?.cancel()
         super.onCleared()
     }
+}
+
+internal fun groupAlbumsByArtist(albums: List<BookWithProgress>): List<ArtistGroup> {
+    return albums
+        .groupBy { item ->
+            item.book.author.trim().ifBlank { "Unknown Artist" }.lowercase()
+        }
+        .values
+        .map { artistAlbums ->
+            val sortedAlbums = artistAlbums.sortedBy { it.book.sortTitle }
+            val displayName = sortedAlbums
+                .firstNotNullOfOrNull { it.book.author.trim().takeIf { a -> a.isNotBlank() } }
+                ?: "Unknown Artist"
+            val thumb = sortedAlbums.firstNotNullOfOrNull { it.book.displayArtwork }
+            ArtistGroup(
+                name = displayName,
+                sortName = SortKey.compute(displayName),
+                albumCount = sortedAlbums.size,
+                thumbUrl = thumb,
+                albums = sortedAlbums
+            )
+        }
+        .sortedBy { it.sortName }
 }

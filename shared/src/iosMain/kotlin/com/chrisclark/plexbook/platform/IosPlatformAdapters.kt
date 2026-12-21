@@ -4,6 +4,7 @@ import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.PlaybackState
+import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
 import com.chrisclark.plexbook.domain.model.Track
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,17 +37,22 @@ class IosLocalFileImporter : LocalFileImporter {
 class IosDownloadController : DownloadController {
     private val _downloads = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
     override val downloads: StateFlow<Map<String, DownloadProgress>> = _downloads.asStateFlow()
+    private val _trackDownloads = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
+    override val trackDownloads: StateFlow<Map<String, DownloadProgress>> = _trackDownloads.asStateFlow()
     override fun enqueueDownload(bookId: String) {}
+    override fun enqueueTrackDownload(bookId: String, trackId: String) {}
     override fun cancelDownload(bookId: String) {}
+    override fun cancelTrackDownload(trackId: String) {}
     override suspend fun deleteDownload(bookId: String) {}
+    override suspend fun deleteTrackDownload(bookId: String, trackId: String) {}
 }
 
 class IosAudioPlayerController : AudioPlayerController {
     private val _playbackState = MutableStateFlow(PlaybackState())
     override val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
 
-    private val _spectrumBands = MutableStateFlow(FloatArray(32))
-    override val spectrumBands: StateFlow<FloatArray> = _spectrumBands.asStateFlow()
+    private val _spectrumBands = MutableStateFlow(SpectrumSnapshot.empty())
+    override val spectrumBands: StateFlow<SpectrumSnapshot> = _spectrumBands.asStateFlow()
 
     override suspend fun loadBook(
         book: Book,

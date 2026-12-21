@@ -1,10 +1,9 @@
 package com.chrisclark.plexbook.data.local
 
 import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -32,10 +31,10 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE source = :source")
     suspend fun getBooksBySource(source: String): List<BookEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertBook(book: BookEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertBooks(books: List<BookEntity>)
 
     @Query("DELETE FROM books WHERE id = :bookId")
@@ -77,7 +76,7 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE bookId = :bookId ORDER BY trackIndex ASC")
     fun observeTracksForBook(bookId: String): Flow<List<TrackEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertTracks(tracks: List<TrackEntity>)
 
     @Query("DELETE FROM tracks WHERE bookId = :bookId")
@@ -98,7 +97,7 @@ interface ChapterDao {
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY trackIndex ASC, chapterIndex ASC")
     fun observeChaptersForBook(bookId: String): Flow<List<ChapterEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertChapters(chapters: List<ChapterEntity>)
 
     @Query("DELETE FROM chapters WHERE bookId = :bookId")
@@ -116,7 +115,7 @@ interface PlaybackPositionDao {
     @Query("SELECT * FROM playback_positions ORDER BY updatedAt DESC LIMIT 1")
     suspend fun getMostRecentPosition(): PlaybackPositionEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertPosition(position: PlaybackPositionEntity)
 
     @Query("DELETE FROM playback_positions WHERE bookId = :bookId")

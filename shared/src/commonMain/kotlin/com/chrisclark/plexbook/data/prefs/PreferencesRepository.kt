@@ -8,7 +8,10 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.chrisclark.plexbook.domain.model.AppPreferences
+import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.MusicViewMode
 import com.chrisclark.plexbook.domain.model.ProgressScope
+import com.chrisclark.plexbook.domain.model.SourceFilter
 import com.chrisclark.plexbook.domain.model.ThemeMode
 import com.chrisclark.plexbook.domain.model.TimeDisplayMode
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +30,9 @@ class PreferencesRepository(
         val PROGRESS_SCOPE = stringPreferencesKey("progress_scope")
         val TIME_DISPLAY_MODE = stringPreferencesKey("time_display_mode")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val SOURCE_FILTER = stringPreferencesKey("source_filter")
+        val CONTENT_FILTER = stringPreferencesKey("content_filter")
+        val MUSIC_VIEW_MODE = stringPreferencesKey("music_view_mode")
         val PLEX_CLIENT_ID = stringPreferencesKey("plex_client_id")
         val PLEX_TOKEN = stringPreferencesKey("plex_token")
         val PLEX_SERVER_NAME = stringPreferencesKey("plex_server_name")
@@ -45,6 +51,12 @@ class PreferencesRepository(
             timeDisplayMode = prefs[Keys.TIME_DISPLAY_MODE]?.let { runCatching { TimeDisplayMode.valueOf(it) }.getOrNull() }
                 ?: TimeDisplayMode.TOTAL,
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.25f, 3.0f),
+            sourceFilter = prefs[Keys.SOURCE_FILTER]?.let { runCatching { SourceFilter.valueOf(it) }.getOrNull() }
+                ?: SourceFilter.ALL,
+            contentFilter = prefs[Keys.CONTENT_FILTER]?.let { runCatching { LibraryContentFilter.valueOf(it) }.getOrNull() }
+                ?: LibraryContentFilter.ALL,
+            musicViewMode = prefs[Keys.MUSIC_VIEW_MODE]?.let { runCatching { MusicViewMode.valueOf(it) }.getOrNull() }
+                ?: MusicViewMode.ALBUMS,
             plexClientId = prefs[Keys.PLEX_CLIENT_ID] ?: "",
             plexToken = prefs[Keys.PLEX_TOKEN],
             plexServerName = prefs[Keys.PLEX_SERVER_NAME],
@@ -81,6 +93,18 @@ class PreferencesRepository(
     suspend fun setPlaybackSpeed(speed: Float) {
         val clamped = (kotlin.math.round(speed * 4f) / 4f).coerceIn(0.25f, 3.0f)
         dataStore.edit { it[Keys.PLAYBACK_SPEED] = clamped }
+    }
+
+    suspend fun setSourceFilter(filter: SourceFilter) {
+        dataStore.edit { it[Keys.SOURCE_FILTER] = filter.name }
+    }
+
+    suspend fun setContentFilter(filter: LibraryContentFilter) {
+        dataStore.edit { it[Keys.CONTENT_FILTER] = filter.name }
+    }
+
+    suspend fun setMusicViewMode(mode: MusicViewMode) {
+        dataStore.edit { it[Keys.MUSIC_VIEW_MODE] = mode.name }
     }
 
     suspend fun savePlexConnection(

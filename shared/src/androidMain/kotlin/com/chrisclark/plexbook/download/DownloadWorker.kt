@@ -29,6 +29,7 @@ class DownloadWorker(
 
     companion object {
         const val KEY_BOOK_ID = "book_id"
+        const val KEY_TRACK_ID = "track_id"
         const val KEY_PROGRESS = "progress"
         const val KEY_COMPLETED_TRACKS = "completed_tracks"
         const val KEY_TOTAL_TRACKS = "total_tracks"
@@ -49,12 +50,18 @@ class DownloadWorker(
         val bookId = inputData.getString(KEY_BOOK_ID) ?: return@withContext Result.failure(
             workDataOf(KEY_ERROR to "Missing bookId")
         )
+        val requestedTrackId = inputData.getString(KEY_TRACK_ID)?.takeIf { it.isNotBlank() }
 
         val details = libraryRepository.loadBookDetails(bookId)
-            ?: return@withContext Result.failure(workDataOf(KEY_ERROR to "Book not found"))
+            ?: return@withContext Result.failure(workDataOf(KEY_ERROR to "Item not found"))
         val book = details.book
-        val tracks = details.tracks
-        if (tracks.isEmpty()) {
+        val allTracks = details.tracks
+        val targetTracks = if (requestedTrackId != null) {
+            allTracks.filter { it.id == requestedTrackId }
+        } else {
+            allTracks
+        }
+        if (targetTracks.isEmpty()) {
             return@withContext Result.failure(workDataOf(KEY_ERROR to "No tracks available to download"))
         }
 
@@ -63,30 +70,67 @@ class DownloadWorker(
             mkdirs()
         }
 
+        val notificationLabel = when {
+            requestedTrackId != null -> "Downloading song"
+            book.isPlaylistItem -> "Downloading playlist"
+            book.isMusicLibraryItem -> "Downloading album"
+            else -> "Downloading audiobook"
+        }
+        val notificationSubject = if (requestedTrackId != null) {
+            targetTracks.first().title
+        } else {
+            book.title
+        }
+        val notificationKey = requestedTrackId ?: bookId
+
         ensureNotificationChannel()
         runCatching {
-            setForeground(createForegroundInfo(bookId, book.title, 0))
+            setForeground(createForegroundInfo(notificationKey, notificationLabel, notificationSubject, 0))
         }
 
+        val newlyWrittenTrackFiles = mutableListOf<Pair<String, File>>()
         try {
-            // 1. Pre-cache cover art locally for offline display
+            // 1. Pre-cache cover art locally for offline display if not already present
             var cachedCoverPath = book.cachedThumbPath
-            if (!book.thumbUrl.isNullOrBlank()) {
-                val coverFile = File(bookDir, "cover.jpg")
+            val coverFile = File(bookDir, "cover.jpg")
+            if (!book.thumbUrl.isNullOrBlank() && (cachedCoverPath.isNullOrBlank() || !File(cachedCoverPath).exists())) {
                 if (downloadFile(book.thumbUrl, coverFile, onProgress = null)) {
                     cachedCoverPath = coverFile.absolutePath
                 }
             }
 
-            // 2. Download all tracks sequentially with granular progress updates
-            val totalTracks = tracks.size
-            tracks.forEachIndexed { idx, track ->
+            // 2. Download target tracks sequentially with granular progress updates
+            val totalTracks = targetTracks.size
+            targetTracks.forEachIndexed { idx, track ->
                 if (isStopped) {
-                    return@withContext Result.failure(workDataOf(KEY_ERROR to "Cancelled"))
+                    throw IllegalStateException("Cancelled")
                 }
-                val streamUrl = track.streamUrl ?: return@forEachIndexed
+
                 val ext = track.container?.lowercase()?.takeIf { it.isNotBlank() } ?: "m4b"
-                val destFile = File(bookDir, "track_${idx.toString().padStart(3, '0')}.$ext")
+                val destFile = File(bookDir, "track_${track.trackIndex.toString().padStart(3, '0')}.$ext")
+
+                // Skip tracks that are already downloaded and intact on disk
+                val existingLocal = track.localUri?.takeIf { it.isNotBlank() }?.let { File(it) }
+                    ?.takeIf { it.exists() && it.length() > 0L }
+                    ?: destFile.takeIf { it.exists() && it.length() > 0L }
+                if (existingLocal != null) {
+                    if (track.localUri != existingLocal.absolutePath) {
+                        trackDao.updateLocalUri(track.id, existingLocal.absolutePath)
+                    }
+                    val overallFrac = ((idx + 1) / totalTracks.toFloat()).coerceIn(0f, 1f)
+                    setProgressAsync(
+                        workDataOf(
+                            KEY_BOOK_ID to bookId,
+                            KEY_TRACK_ID to (requestedTrackId ?: ""),
+                            KEY_PROGRESS to overallFrac,
+                            KEY_COMPLETED_TRACKS to (idx + 1),
+                            KEY_TOTAL_TRACKS to totalTracks
+                        )
+                    )
+                    return@forEachIndexed
+                }
+
+                val streamUrl = track.streamUrl ?: return@forEachIndexed
 
                 var lastPercent = -1
                 val success = downloadFile(streamUrl, destFile) { fileFrac ->
@@ -97,20 +141,24 @@ class DownloadWorker(
                         setProgressAsync(
                             workDataOf(
                                 KEY_BOOK_ID to bookId,
+                                KEY_TRACK_ID to (requestedTrackId ?: ""),
                                 KEY_PROGRESS to overallFrac,
                                 KEY_COMPLETED_TRACKS to idx,
                                 KEY_TOTAL_TRACKS to totalTracks
                             )
                         )
                         runCatching {
-                            setForegroundAsync(createForegroundInfo(bookId, book.title, pct))
+                            setForegroundAsync(
+                                createForegroundInfo(notificationKey, notificationLabel, notificationSubject, pct)
+                            )
                         }
                     }
                 }
 
                 if (!success) {
-                    throw IllegalStateException("Failed downloading track ${idx + 1}")
+                    throw IllegalStateException("Failed downloading track ${track.trackIndex + 1}")
                 }
+                newlyWrittenTrackFiles.add(track.id to destFile)
                 trackDao.updateLocalUri(track.id, destFile.absolutePath)
             }
 
@@ -124,22 +172,37 @@ class DownloadWorker(
             setProgress(
                 workDataOf(
                     KEY_BOOK_ID to bookId,
+                    KEY_TRACK_ID to (requestedTrackId ?: ""),
                     KEY_PROGRESS to 1f,
                     KEY_COMPLETED_TRACKS to totalTracks,
                     KEY_TOTAL_TRACKS to totalTracks
                 )
             )
-            Result.success(workDataOf(KEY_BOOK_ID to bookId))
+            Result.success(
+                workDataOf(
+                    KEY_BOOK_ID to bookId,
+                    KEY_TRACK_ID to (requestedTrackId ?: "")
+                )
+            )
         } catch (t: Throwable) {
-            // Clean up incomplete files on error/cancellation
-            runCatching { bookDir.deleteRecursively() }
-            runCatching {
-                trackDao.clearLocalUrisForBook(bookId)
-                bookDao.updateDownloadState(bookId, false, null, null)
+            // Only remove files written during this failed/cancelled attempt, preserving any previously downloaded tracks
+            for (entry in newlyWrittenTrackFiles) {
+                runCatching { entry.second.delete() }
+                runCatching { trackDao.updateLocalUri(entry.first, null) }
+            }
+            val remainingLocalTracks = runCatching {
+                trackDao.getTracksForBook(bookId).count { !it.localUri.isNullOrBlank() }
+            }.getOrDefault(0)
+            if (remainingLocalTracks == 0) {
+                runCatching { bookDir.deleteRecursively() }
+                runCatching {
+                    bookDao.updateDownloadState(bookId, false, null, null)
+                }
             }
             Result.failure(
                 workDataOf(
                     KEY_BOOK_ID to bookId,
+                    KEY_TRACK_ID to (requestedTrackId ?: ""),
                     KEY_ERROR to (t.localizedMessage ?: "Download failed")
                 )
             )
@@ -162,7 +225,10 @@ class DownloadWorker(
                     val buffer = ByteArray(64 * 1024)
                     var bytesCopied = 0L
                     while (true) {
-                        if (isStopped) return false
+                        if (isStopped) {
+                            runCatching { tempFile.delete() }
+                            return false
+                        }
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
@@ -183,24 +249,29 @@ class DownloadWorker(
             val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Audiobook Downloads",
+                "Offline Downloads",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(channel)
         }
     }
 
-    private fun createForegroundInfo(bookId: String, title: String, percent: Int): ForegroundInfo {
+    private fun createForegroundInfo(
+        key: String,
+        title: String,
+        subtitle: String,
+        percent: Int
+    ): ForegroundInfo {
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setContentTitle("Downloading audiobook")
-            .setContentText(title)
+            .setContentTitle(title)
+            .setContentText(subtitle)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, percent.coerceIn(0, 100), percent == 0)
             .build()
 
-        val notificationId = 4000 + (bookId.hashCode() and 0x0FFF)
+        val notificationId = 4000 + (key.hashCode() and 0x0FFF)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {

@@ -4,12 +4,13 @@ import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.PlaybackState
+import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
 import com.chrisclark.plexbook.domain.model.Track
 import kotlinx.coroutines.flow.StateFlow
 
 interface AudioPlayerController {
     val playbackState: StateFlow<PlaybackState>
-    val spectrumBands: StateFlow<FloatArray>
+    val spectrumBands: StateFlow<SpectrumSnapshot>
 
     suspend fun loadBook(
         book: Book,
@@ -36,10 +37,14 @@ interface AudioPlayerController {
 
 interface DownloadController {
     val downloads: StateFlow<Map<String, DownloadProgress>>
+    val trackDownloads: StateFlow<Map<String, DownloadProgress>>
 
     fun enqueueDownload(bookId: String)
+    fun enqueueTrackDownload(bookId: String, trackId: String)
     fun cancelDownload(bookId: String)
+    fun cancelTrackDownload(trackId: String)
     suspend fun deleteDownload(bookId: String)
+    suspend fun deleteTrackDownload(bookId: String, trackId: String)
 }
 
 interface NetworkMonitor {
@@ -70,3 +75,5 @@ interface LocalFileByteReader {
 }
 
 expect fun currentEpochMillis(): Long
+
+expect fun findDownloadedTrackFile(folderPath: String, trackIndex: Int, container: String?): String?

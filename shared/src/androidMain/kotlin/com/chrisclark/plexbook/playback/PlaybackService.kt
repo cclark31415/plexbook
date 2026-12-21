@@ -52,6 +52,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -96,7 +98,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         const val EXTRA_CHAPTER_INDEX = "chapter_index"
 
         private const val SEEK_INCREMENT_MS = 30_000L
-        private const val POSITION_SAVE_INTERVAL_MS = 10_000L
+        private const val POSITION_SAVE_INTERVAL_MS = 5_000L
     }
 
     private val libraryRepository: LibraryRepository by inject()
@@ -183,6 +185,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         serviceScope.launch {
             val savedSpeed = preferencesRepository.preferences.first().playbackSpeed
             exoPlayer.playbackParameters = PlaybackParameters(savedSpeed)
+            SpectrumDataBus.setPlaybackSpeed(savedSpeed)
             PlaybackStateHolder.update { it.copy(playbackSpeed = savedSpeed) }
         }
 
@@ -206,7 +209,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        persistPosition(finished = false)
+        persistPositionBlocking()
         val p = player
         if (p == null || !p.playWhenReady || p.mediaItemCount == 0) {
             stopSelf()
@@ -214,7 +217,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     }
 
     override fun onDestroy() {
-        persistPosition(finished = false)
+        persistPositionBlocking()
         tickerJob?.cancel()
         mediaLibrarySession?.run {
             player.release()
@@ -229,8 +232,8 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            SpectrumDataBus.setPlaying(isPlaying)
             if (!isPlaying) {
-                SpectrumDataBus.clear()
                 persistPosition(finished = false)
             }
             syncPlaybackState(updateChapterMetadata = true)
@@ -241,13 +244,16 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 persistPosition(finished = true)
                 SpectrumDataBus.clear()
             } else if (playbackState == Player.STATE_READY) {
+                SpectrumDataBus.setPlaying(player?.isPlaying == true)
                 syncPlaybackState(updateChapterMetadata = true)
             }
             syncPlaybackState(updateChapterMetadata = false)
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            persistPosition(finished = false)
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                persistPosition(finished = false)
+            }
             syncPlaybackState(updateChapterMetadata = true)
         }
 
@@ -266,6 +272,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
             val speed = playbackParameters.speed
+            SpectrumDataBus.setPlaybackSpeed(speed)
             PlaybackStateHolder.update { it.copy(playbackSpeed = speed) }
             serviceScope.launch { preferencesRepository.setPlaybackSpeed(speed) }
         }
@@ -368,16 +375,39 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         val trackIdx = p.currentMediaItemIndex.coerceAtLeast(0)
         val posMs = p.currentPosition.coerceAtLeast(0L)
         val fallbackDur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: book.totalDurationMs
+        val tracksSnapshot = activeTracks
         lastSavedAtMs = System.currentTimeMillis()
         serviceScope.launch(Dispatchers.IO) {
             playbackRepository.savePosition(
                 bookId = book.id,
                 trackIndex = trackIdx,
                 positionMs = posMs,
-                tracks = activeTracks,
+                tracks = tracksSnapshot,
                 fallbackDurationMs = fallbackDur,
                 finished = finished
             )
+        }
+    }
+
+    private fun persistPositionBlocking() {
+        val p = player ?: return
+        val book = activeBook ?: return
+        val trackIdx = p.currentMediaItemIndex.coerceAtLeast(0)
+        val posMs = p.currentPosition.coerceAtLeast(0L)
+        val fallbackDur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: book.totalDurationMs
+        val tracksSnapshot = activeTracks
+        lastSavedAtMs = System.currentTimeMillis()
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1_500L) {
+                playbackRepository.savePosition(
+                    bookId = book.id,
+                    trackIndex = trackIdx,
+                    positionMs = posMs,
+                    tracks = tracksSnapshot,
+                    fallbackDurationMs = fallbackDur,
+                    finished = false
+                )
+            }
         }
     }
 
@@ -416,7 +446,19 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         p.playWhenReady = autoPlay
         lastChapterIndex = initialChapterIdx
         syncPlaybackState(updateChapterMetadata = false)
-        persistPosition(finished = false)
+        val fallbackDur = details.book.totalDurationMs.takeIf { it > 0L }
+            ?: details.tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
+        lastSavedAtMs = System.currentTimeMillis()
+        serviceScope.launch(Dispatchers.IO) {
+            playbackRepository.savePosition(
+                bookId = details.book.id,
+                trackIndex = startTrack,
+                positionMs = startPos,
+                tracks = details.tracks,
+                fallbackDurationMs = fallbackDur,
+                finished = false
+            )
+        }
         return true
     }
 

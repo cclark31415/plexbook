@@ -17,6 +17,14 @@ enum class LibraryContentFilter {
     MUSIC
 }
 
+enum class MusicViewMode {
+    ARTISTS,
+    ALBUMS,
+    PLAYLISTS
+}
+
+const val PLEX_PLAYLIST_SECTION_KEY = "__plex_playlists__"
+
 fun isAudiobookSectionTitle(title: String): Boolean {
     val lower = title.lowercase()
     return lower.contains("audiobook") ||
@@ -70,16 +78,29 @@ data class Book(
     val displayArtwork: String?
         get() = cachedThumbPath?.takeIf { it.isNotBlank() } ?: thumbUrl?.takeIf { it.isNotBlank() }
 
+    val isPlaylistItem: Boolean
+        get() = source == BookSource.PLEX &&
+            librarySectionKey == PLEX_PLAYLIST_SECTION_KEY
+
     val isMusicLibraryItem: Boolean
         get() = source == BookSource.PLEX &&
+            !isPlaylistItem &&
             !librarySectionTitle.isNullOrBlank() &&
             !isAudiobookSectionTitle(librarySectionTitle)
 
     val isAudiobookLibraryItem: Boolean
         get() = source == BookSource.LOCAL ||
-            librarySectionTitle.isNullOrBlank() ||
-            isAudiobookSectionTitle(librarySectionTitle)
+            (!isPlaylistItem &&
+                (librarySectionTitle.isNullOrBlank() || isAudiobookSectionTitle(librarySectionTitle)))
 }
+
+data class ArtistGroup(
+    val name: String,
+    val sortName: String,
+    val albumCount: Int,
+    val thumbUrl: String?,
+    val albums: List<BookWithProgress>
+)
 
 data class Track(
     val id: String,
@@ -178,6 +199,9 @@ data class AppPreferences(
     val progressScope: ProgressScope = ProgressScope.CURRENT_CHAPTER,
     val timeDisplayMode: TimeDisplayMode = TimeDisplayMode.TOTAL,
     val playbackSpeed: Float = 1.0f,
+    val sourceFilter: SourceFilter = SourceFilter.ALL,
+    val contentFilter: LibraryContentFilter = LibraryContentFilter.ALL,
+    val musicViewMode: MusicViewMode = MusicViewMode.ALBUMS,
     val plexClientId: String = "",
     val plexToken: String? = null,
     val plexServerName: String? = null,
@@ -224,3 +248,17 @@ data class ParsedChapter(
     val title: String,
     val startTimeMs: Long
 )
+
+class SpectrumSnapshot(
+    val bars: FloatArray,
+    val peaks: FloatArray,
+    val peakAlphas: FloatArray
+) {
+    companion object {
+        fun empty(bandCount: Int = 32): SpectrumSnapshot = SpectrumSnapshot(
+            bars = FloatArray(bandCount),
+            peaks = FloatArray(bandCount),
+            peakAlphas = FloatArray(bandCount)
+        )
+    }
+}
