@@ -13,6 +13,7 @@ import androidx.work.workDataOf
 import com.chrisclark.plexbook.data.local.BookDao
 import com.chrisclark.plexbook.data.local.TrackDao
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
+import com.chrisclark.plexbook.domain.util.PlexTrackDeduplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -65,10 +66,10 @@ class DownloadWorker(
             return@withContext Result.failure(workDataOf(KEY_ERROR to "No tracks available to download"))
         }
 
+        val downloadsRoot = File(applicationContext.filesDir, "downloads").apply { mkdirs() }
+        val sharedTracksDir = File(downloadsRoot, "shared_tracks").apply { mkdirs() }
         val safeFolderName = bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val bookDir = File(File(applicationContext.filesDir, "downloads"), safeFolderName).apply {
-            mkdirs()
-        }
+        val bookDir = File(downloadsRoot, safeFolderName).apply { mkdirs() }
 
         val notificationLabel = when {
             requestedTrackId != null -> "Downloading song"
@@ -86,6 +87,21 @@ class DownloadWorker(
         ensureNotificationChannel()
         runCatching {
             setForeground(createForegroundInfo(notificationKey, notificationLabel, notificationSubject, 0))
+        }
+
+        // Index all currently downloaded Plex tracks by their canonical album-track key so the exact
+        // same song from the same album across albums & playlists links to a single shared file.
+        val existingByCanonicalKey = mutableMapOf<String, File>()
+        for (existingTrack in trackDao.getAllDownloadedTracks()) {
+            val localPath = existingTrack.localUri?.takeIf { it.isNotBlank() } ?: continue
+            val file = File(localPath)
+            if (!file.isFile || file.length() <= 0L) continue
+            val key = PlexTrackDeduplication.canonicalKey(
+                bookId = existingTrack.bookId,
+                trackId = existingTrack.id,
+                streamUrl = existingTrack.streamUrl
+            ) ?: continue
+            existingByCanonicalKey.putIfAbsent(key, file)
         }
 
         val newlyWrittenTrackFiles = mutableListOf<Pair<String, File>>()
@@ -107,15 +123,39 @@ class DownloadWorker(
                 }
 
                 val ext = track.container?.lowercase()?.takeIf { it.isNotBlank() } ?: "m4b"
-                val destFile = File(bookDir, "track_${track.trackIndex.toString().padStart(3, '0')}.$ext")
+                val canonicalKey = PlexTrackDeduplication.canonicalKey(
+                    bookId = bookId,
+                    trackId = track.id,
+                    streamUrl = track.streamUrl
+                )
+                val legacyBookFile = File(bookDir, "track_${track.trackIndex.toString().padStart(3, '0')}.$ext")
+                val destFile = if (canonicalKey != null) {
+                    File(sharedTracksDir, "$canonicalKey.$ext")
+                } else {
+                    legacyBookFile
+                }
 
-                // Skip tracks that are already downloaded and intact on disk
-                val existingLocal = track.localUri?.takeIf { it.isNotBlank() }?.let { File(it) }
-                    ?.takeIf { it.exists() && it.length() > 0L }
-                    ?: destFile.takeIf { it.exists() && it.length() > 0L }
+                // Skip and reuse existing file if already downloaded for this track OR for the
+                // exact same album track on another playlist/album.
+                val existingLocal: File? =
+                    track.localUri?.takeIf { it.isNotBlank() }?.let { File(it) }
+                        ?.takeIf { it.isFile && it.length() > 0L }
+                        ?: canonicalKey?.let { existingByCanonicalKey[it] }
+                            ?.takeIf { it.isFile && it.length() > 0L }
+                        ?: destFile.takeIf { it.isFile && it.length() > 0L }
+                        ?: canonicalKey?.let { key ->
+                            sharedTracksDir.listFiles()?.firstOrNull { file ->
+                                file.isFile && file.length() > 0L && file.name.startsWith("$key.")
+                            }
+                        }
+                        ?: legacyBookFile.takeIf { it.isFile && it.length() > 0L }
+
                 if (existingLocal != null) {
                     if (track.localUri != existingLocal.absolutePath) {
                         trackDao.updateLocalUri(track.id, existingLocal.absolutePath)
+                    }
+                    if (canonicalKey != null) {
+                        existingByCanonicalKey.putIfAbsent(canonicalKey, existingLocal)
                     }
                     val overallFrac = ((idx + 1) / totalTracks.toFloat()).coerceIn(0f, 1f)
                     setProgressAsync(
@@ -160,6 +200,9 @@ class DownloadWorker(
                 }
                 newlyWrittenTrackFiles.add(track.id to destFile)
                 trackDao.updateLocalUri(track.id, destFile.absolutePath)
+                if (canonicalKey != null) {
+                    existingByCanonicalKey[canonicalKey] = destFile
+                }
             }
 
             bookDao.updateDownloadState(
@@ -185,16 +228,24 @@ class DownloadWorker(
                 )
             )
         } catch (t: Throwable) {
-            // Only remove files written during this failed/cancelled attempt, preserving any previously downloaded tracks
+            // Only remove files written during this failed/cancelled attempt if no other track references them
             for (entry in newlyWrittenTrackFiles) {
-                runCatching { entry.second.delete() }
                 runCatching { trackDao.updateLocalUri(entry.first, null) }
+                val remainingRefs = runCatching {
+                    trackDao.countTracksUsingLocalUri(entry.second.absolutePath)
+                }.getOrDefault(0)
+                if (remainingRefs == 0) {
+                    runCatching { entry.second.delete() }
+                }
             }
             val remainingLocalTracks = runCatching {
                 trackDao.getTracksForBook(bookId).count { !it.localUri.isNullOrBlank() }
             }.getOrDefault(0)
             if (remainingLocalTracks == 0) {
-                runCatching { bookDir.deleteRecursively() }
+                runCatching { File(bookDir, "cover.jpg").delete() }
+                if (bookDir.listFiles().isNullOrEmpty()) {
+                    runCatching { bookDir.delete() }
+                }
                 runCatching {
                     bookDao.updateDownloadState(bookId, false, null, null)
                 }

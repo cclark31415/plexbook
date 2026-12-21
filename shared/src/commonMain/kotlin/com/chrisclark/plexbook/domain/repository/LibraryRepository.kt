@@ -19,6 +19,7 @@ import com.chrisclark.plexbook.domain.model.PLEX_PLAYLIST_SECTION_KEY
 import com.chrisclark.plexbook.domain.model.PlaybackPosition
 import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.model.isAudiobookSectionTitle
+import com.chrisclark.plexbook.domain.util.PlexTrackDeduplication
 import com.chrisclark.plexbook.domain.util.SortKey
 import com.chrisclark.plexbook.platform.LocalFileByteReader
 import com.chrisclark.plexbook.platform.NetworkMonitor
@@ -208,6 +209,16 @@ class LibraryRepository(
             if (!token.isNullOrBlank() && !serverUrl.isNullOrBlank() && !ratingKey.isNullOrBlank()) {
                 runCatching {
                     val existingTracksById = tracks.associateBy { it.id }
+                    val existingTracksByCanonicalKey = tracks
+                        .mapNotNull { existing ->
+                            val key = PlexTrackDeduplication.canonicalKey(
+                                bookId = book.id,
+                                trackId = existing.id,
+                                streamUrl = existing.streamUrl
+                            )
+                            if (key != null && !existing.localUri.isNullOrBlank()) key to existing else null
+                        }
+                        .toMap()
                     val plexTracks = if (book.isPlaylistItem) {
                         plexApiClient.getPlaylistItems(serverUrl, ratingKey, token)
                     } else {
@@ -221,6 +232,11 @@ class LibraryRepository(
                         val partKey = part?.key ?: return@forEachIndexed
                         val trackId = "${book.id}-track-${trackDto.ratingKey.ifBlank { idx.toString() }}-$idx"
                         val streamUrl = plexApiClient.getStreamUrl(serverUrl, partKey, token)
+                        val canonicalKey = PlexTrackDeduplication.canonicalKey(
+                            bookId = book.id,
+                            trackId = trackId,
+                            streamUrl = streamUrl
+                        )
                         val durationMs = part.duration.takeIf { it > 0L }
                             ?: media.duration.takeIf { it > 0L }
                             ?: trackDto.duration.coerceAtLeast(0L)
@@ -243,7 +259,8 @@ class LibraryRepository(
                                 durationMs = durationMs,
                                 streamUrl = streamUrl,
                                 localUri = existingTracksById[trackId]?.localUri
-                                    ?: existingTracksById["${book.id}-track-${trackDto.ratingKey.ifBlank { idx.toString() }}"]?.localUri,
+                                    ?: existingTracksById["${book.id}-track-${trackDto.ratingKey.ifBlank { idx.toString() }}"]?.localUri
+                                    ?: canonicalKey?.let { existingTracksByCanonicalKey[it]?.localUri },
                                 container = container
                             )
                         )
@@ -335,7 +352,17 @@ class LibraryRepository(
                     if (!track.localUri.isNullOrBlank()) {
                         track
                     } else {
-                        val recovered = findDownloadedTrackFile(folderPath, track.trackIndex, track.container)
+                        val canonicalKey = PlexTrackDeduplication.canonicalKey(
+                            bookId = book.id,
+                            trackId = track.id,
+                            streamUrl = track.streamUrl
+                        )
+                        val recovered = findDownloadedTrackFile(
+                            folderPath = folderPath,
+                            trackIndex = track.trackIndex,
+                            container = track.container,
+                            canonicalKey = canonicalKey
+                        )
                         if (recovered != null) {
                             trackDao.updateLocalUri(track.id, recovered)
                             track.copy(localUri = recovered)

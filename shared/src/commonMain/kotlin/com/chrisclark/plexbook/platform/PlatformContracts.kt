@@ -76,4 +76,9 @@ interface LocalFileByteReader {
 
 expect fun currentEpochMillis(): Long
 
-expect fun findDownloadedTrackFile(folderPath: String, trackIndex: Int, container: String?): String?
+expect fun findDownloadedTrackFile(
+    folderPath: String,
+    trackIndex: Int,
+    container: String?,
+    canonicalKey: String? = null
+): String?

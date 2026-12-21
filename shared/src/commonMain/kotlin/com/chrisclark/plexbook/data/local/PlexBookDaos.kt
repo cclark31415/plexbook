@@ -87,6 +87,12 @@ interface TrackDao {
 
     @Query("UPDATE tracks SET localUri = NULL WHERE bookId = :bookId")
     suspend fun clearLocalUrisForBook(bookId: String)
+
+    @Query("SELECT * FROM tracks WHERE localUri IS NOT NULL AND localUri != ''")
+    suspend fun getAllDownloadedTracks(): List<TrackEntity>
+
+    @Query("SELECT COUNT(*) FROM tracks WHERE localUri = :localUri")
+    suspend fun countTracksUsingLocalUri(localUri: String): Int
 }
 
 @Dao

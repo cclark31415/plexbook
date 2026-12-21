@@ -146,16 +146,24 @@ class AndroidDownloadController(
         for (track in tracks) {
             workManager.cancelUniqueWork(uniqueTrackWorkName(track.id))
         }
-        val book = bookDao.getBookById(bookId)
-        val folderPath = book?.downloadFolderPath
-        if (!folderPath.isNullOrBlank()) {
-            runCatching { File(folderPath).deleteRecursively() }
-        } else {
-            val safeName = bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val defaultDir = File(File(context.filesDir, "downloads"), safeName)
-            runCatching { defaultDir.deleteRecursively() }
-        }
+        val localPaths = tracks
+            .mapNotNull { it.localUri?.takeIf { uri -> uri.isNotBlank() } }
+            .distinct()
+
+        // Clear DB references first so reference count reflects remaining albums/playlists
         trackDao.clearLocalUrisForBook(bookId)
+
+        for (localPath in localPaths) {
+            if (trackDao.countTracksUsingLocalUri(localPath) == 0) {
+                runCatching { File(localPath).delete() }
+            }
+        }
+
+        val book = bookDao.getBookById(bookId)
+        val bookDir = book?.downloadFolderPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?: File(File(context.filesDir, "downloads"), bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
+        cleanupBookDirIfUnreferenced(bookDir)
+
         bookDao.updateDownloadState(
             bookId = bookId,
             isDownloaded = false,
@@ -170,20 +178,21 @@ class AndroidDownloadController(
         workManager.cancelUniqueWork(uniqueTrackWorkName(trackId))
         val tracks = trackDao.getTracksForBook(bookId)
         val target = tracks.firstOrNull { it.id == trackId }
-        val localPath = target?.localUri
-        if (!localPath.isNullOrBlank()) {
+        val localPath = target?.localUri?.takeIf { it.isNotBlank() }
+
+        // Clear DB reference first, then delete the physical file only if nothing else references it
+        trackDao.updateLocalUri(trackId, null)
+        if (localPath != null && trackDao.countTracksUsingLocalUri(localPath) == 0) {
             runCatching { File(localPath).delete() }
         }
-        trackDao.updateLocalUri(trackId, null)
         _trackDownloads.value = _trackDownloads.value - trackId
 
         val remainingLocalCount = tracks.count { it.id != trackId && !it.localUri.isNullOrBlank() }
         if (remainingLocalCount == 0) {
             val book = bookDao.getBookById(bookId)
-            val folderPath = book?.downloadFolderPath
-            if (!folderPath.isNullOrBlank()) {
-                runCatching { File(folderPath).deleteRecursively() }
-            }
+            val bookDir = book?.downloadFolderPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+                ?: File(File(context.filesDir, "downloads"), bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
+            cleanupBookDirIfUnreferenced(bookDir)
             bookDao.updateDownloadState(
                 bookId = bookId,
                 isDownloaded = false,
@@ -191,6 +200,20 @@ class AndroidDownloadController(
                 cachedThumbPath = null
             )
             _downloads.value = _downloads.value - bookId
+        }
+    }
+
+    private suspend fun cleanupBookDirIfUnreferenced(bookDir: File) {
+        if (!bookDir.exists()) return
+        runCatching { File(bookDir, "cover.jpg").delete() }
+        val remainingFiles = bookDir.listFiles().orEmpty()
+        for (file in remainingFiles) {
+            if (file.isFile && trackDao.countTracksUsingLocalUri(file.absolutePath) == 0) {
+                runCatching { file.delete() }
+            }
+        }
+        if (bookDir.listFiles().isNullOrEmpty()) {
+            runCatching { bookDir.delete() }
         }
     }
 
