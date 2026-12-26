@@ -276,12 +276,39 @@ class DownloadWorker(
                                 ?: legacyBookFile.takeIf { it.isFile && it.length() > 0L }
                         }
 
+                        suspend fun ensurePodcastQueued(isNewDownload: Boolean) {
+                            if (!book.isPodcastItem) return
+                            var effectiveArchived = track.isArchived
+                            var effectiveFinished = track.isFinished
+                            if (requestedTrackId != null) {
+                                if (effectiveArchived) {
+                                    trackDao.updateEpisodeArchived(track.id, false)
+                                    effectiveArchived = false
+                                }
+                                if (effectiveFinished) {
+                                    trackDao.updateEpisodeFinished(track.id, false)
+                                    effectiveFinished = false
+                                }
+                            }
+                            if (!effectiveArchived && !effectiveFinished) {
+                                val completedAt = currentEpochMillis()
+                                podcastRepository.addEpisodeToNowPlaying(bookId, track.id, completedAt)
+                                if (isNewDownload) {
+                                    podcastFeedDao.updateLastDownloadedAt(bookId, completedAt)
+                                }
+                            }
+                            runCatching {
+                                podcastRepository.resolveAndCacheEpisodeChapters(bookId, track.id)
+                            }
+                        }
+
                         // Fast path: already downloaded — reuse immediately without taking a network slot
                         val fastExisting = findAlreadyDownloadedFile()
                         if (fastExisting != null) {
                             if (track.localUri != fastExisting.absolutePath) {
                                 trackDao.updateLocalUri(track.id, fastExisting.absolutePath)
                             }
+                            ensurePodcastQueued(isNewDownload = false)
                             if (canonicalKey != null) {
                                 existingByCanonicalKey.putIfAbsent(canonicalKey, fastExisting)
                             }
@@ -302,6 +329,7 @@ class DownloadWorker(
                                 if (track.localUri != lockedExisting.absolutePath) {
                                     trackDao.updateLocalUri(track.id, lockedExisting.absolutePath)
                                 }
+                                ensurePodcastQueued(isNewDownload = false)
                                 if (canonicalKey != null) {
                                     existingByCanonicalKey.putIfAbsent(canonicalKey, lockedExisting)
                                 }
@@ -329,11 +357,7 @@ class DownloadWorker(
                                 }
                                 trackDao.updateLocalUri(track.id, destFile.absolutePath)
                                 downloadedAnyNewFile.set(true)
-                                if (book.isPodcastItem && !track.isArchived && !track.isFinished) {
-                                    val completedAt = currentEpochMillis()
-                                    podcastRepository.addEpisodeToNowPlaying(bookId, track.id, completedAt)
-                                    podcastFeedDao.updateLastDownloadedAt(bookId, completedAt)
-                                }
+                                ensurePodcastQueued(isNewDownload = true)
                                 if (canonicalKey != null) {
                                     existingByCanonicalKey[canonicalKey] = destFile
                                 }

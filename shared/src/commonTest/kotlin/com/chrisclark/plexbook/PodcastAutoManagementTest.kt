@@ -8,6 +8,8 @@ import com.chrisclark.plexbook.data.local.BookEntity
 import com.chrisclark.plexbook.data.local.BookWithProgressEntity
 import com.chrisclark.plexbook.data.local.ChapterDao
 import com.chrisclark.plexbook.data.local.ChapterEntity
+import com.chrisclark.plexbook.data.local.PlaybackPositionDao
+import com.chrisclark.plexbook.data.local.PlaybackPositionEntity
 import com.chrisclark.plexbook.data.local.PodcastFeedDao
 import com.chrisclark.plexbook.data.local.PodcastFeedEntity
 import com.chrisclark.plexbook.data.local.PodcastNowPlayingDao
@@ -30,6 +32,7 @@ import com.chrisclark.plexbook.domain.repository.PodcastNowPlayingReorder
 import com.chrisclark.plexbook.domain.repository.PodcastRepository
 import com.chrisclark.plexbook.ui.library.sortPodcastsByMostRecentlyDownloaded
 import com.chrisclark.plexbook.platform.DownloadController
+import com.chrisclark.plexbook.platform.LocalFileByteReader
 import com.chrisclark.plexbook.platform.NetworkMonitor
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.flow.Flow
@@ -200,9 +203,11 @@ class PodcastAutoManagementTest {
 
     private class NoopChapterDao : ChapterDao {
         override suspend fun getChaptersForBook(bookId: String): List<ChapterEntity> = emptyList()
+        override suspend fun getChaptersForTrack(bookId: String, trackIndex: Int): List<ChapterEntity> = emptyList()
         override fun observeChaptersForBook(bookId: String): Flow<List<ChapterEntity>> = flowOf(emptyList())
         override suspend fun upsertChapters(chapters: List<ChapterEntity>) = Unit
         override suspend fun deleteChaptersForBook(bookId: String) = Unit
+        override suspend fun deleteChaptersForTrack(bookId: String, trackIndex: Int) = Unit
     }
 
     private class NoopPodcastFeedDao : PodcastFeedDao {
@@ -292,12 +297,27 @@ class PodcastAutoManagementTest {
         }
     }
 
+    private class FakePlaybackPositionDao : PlaybackPositionDao {
+        val positions = mutableMapOf<String, PlaybackPositionEntity>()
+        override suspend fun getPosition(bookId: String): PlaybackPositionEntity? = positions[bookId]
+        override fun observePosition(bookId: String): Flow<PlaybackPositionEntity?> = flowOf(positions[bookId])
+        override suspend fun getMostRecentPosition(): PlaybackPositionEntity? =
+            positions.values.maxByOrNull { it.updatedAt }
+        override suspend fun upsertPosition(position: PlaybackPositionEntity) {
+            positions[position.bookId] = position
+        }
+        override suspend fun deletePosition(bookId: String) {
+            positions.remove(bookId)
+        }
+    }
+
     private fun createRepository(
         trackDao: FakeTrackDao,
         downloadController: FakeDownloadController,
         prefsRepo: PreferencesRepository = PreferencesRepository(FakeDataStore()),
         isOnline: Boolean = true,
-        nowPlayingDao: PodcastNowPlayingDao = FakePodcastNowPlayingDao(trackDao)
+        nowPlayingDao: PodcastNowPlayingDao = FakePodcastNowPlayingDao(trackDao),
+        playbackPositionDao: PlaybackPositionDao = FakePlaybackPositionDao()
     ): PodcastRepository = PodcastRepository(
         bookDao = NoopBookDao(),
         trackDao = trackDao,
@@ -309,8 +329,50 @@ class PodcastAutoManagementTest {
         downloadController = downloadController,
         networkMonitor = object : NetworkMonitor {
             override val isOnline: StateFlow<Boolean> = MutableStateFlow(isOnline)
-        }
+        },
+        localFileByteReader = object : LocalFileByteReader {
+            override suspend fun readHeaderBytes(uri: String, maxBytes: Int): ByteArray? = null
+            override suspend fun readTailBytes(uri: String, maxBytes: Int): Pair<ByteArray, Long>? = null
+        },
+        playbackPositionDao = playbackPositionDao
     )
+
+    @Test
+    fun archivingEpisodeStopsTrackingItsPlaybackPosition() = runTest {
+        val trackDao = FakeTrackDao(
+            listOf(
+                trackEntity(0, localUri = "file:///ep0.mp3").copy(positionMs = 600_000L),
+                trackEntity(1, localUri = "file:///ep1.mp3").copy(positionMs = 120_000L)
+            )
+        )
+        val downloadController = FakeDownloadController(trackDao)
+        val positionDao = FakePlaybackPositionDao()
+        positionDao.upsertPosition(
+            PlaybackPositionEntity(
+                bookId = "podcast-1",
+                trackIndex = 0,
+                positionMs = 600_000L,
+                percent = 0.3f,
+                finished = false,
+                updatedAt = 1L
+            )
+        )
+        val repo = createRepository(trackDao, downloadController, playbackPositionDao = positionDao)
+
+        repo.setEpisodeArchived("podcast-1", "pod:ep:0", archived = true)
+
+        val archived = trackDao.getTrackById("pod:ep:0")!!
+        assertTrue(archived.isArchived)
+        assertEquals(0L, archived.positionMs)
+        assertNull(archived.localUri)
+        assertNull(positionDao.getPosition("podcast-1"))
+        // Other episodes keep their progress.
+        assertEquals(120_000L, trackDao.getTrackById("pod:ep:1")!!.positionMs)
+
+        // Late position writes from the player are ignored for archived episodes.
+        repo.saveEpisodePosition("pod:ep:0", 900_000L)
+        assertEquals(0L, trackDao.getTrackById("pod:ep:0")!!.positionMs)
+    }
 
     @Test
     fun autoDownloadRespectsEnabledToggleAnd1To5Limit() {
@@ -667,5 +729,78 @@ class PodcastAutoManagementTest {
         assertEquals(items, PodcastNowPlayingReorder.moveItem(items, 1, 1))
         assertEquals(items, PodcastNowPlayingReorder.moveItem(items, -1, 2))
         assertEquals(items, PodcastNowPlayingReorder.moveItem(items, 0, 10))
+    }
+
+    @Test
+    fun syncDownloadedEpisodesIntoNowPlayingIncludesVideoAndAudioEpisodes() = runTest {
+        val trackDao = FakeTrackDao(
+            listOf(
+                trackEntity(0, localUri = "/dl/ep0.mp3"),
+                trackEntity(1, localUri = "/dl/ep1.mp4").copy(
+                    container = "mp4",
+                    streamUrl = "https://example.com/ep1.mp4"
+                ),
+                trackEntity(2, localUri = "/dl/ep2.mp4", isArchived = true).copy(container = "mp4"),
+                trackEntity(3, localUri = "/dl/ep3.mp3", isFinished = true),
+                trackEntity(4, localUri = null)
+            )
+        )
+        val downloadController = FakeDownloadController(trackDao)
+        val nowPlayingDao = FakePodcastNowPlayingDao(trackDao)
+        val prefsRepo = PreferencesRepository(FakeDataStore())
+        val repo = createRepository(
+            trackDao = trackDao,
+            downloadController = downloadController,
+            prefsRepo = prefsRepo,
+            nowPlayingDao = nowPlayingDao
+        )
+
+        // Pre-seed ep1 so we verify custom order is preserved while missing downloaded ep0 is appended
+        repo.addEpisodeToNowPlaying("podcast-1", "pod:ep:1", downloadedAt = 1_000L)
+
+        val added = repo.syncDownloadedEpisodesIntoNowPlaying(bookId = "podcast-1")
+        assertEquals(1, added)
+
+        val queue = repo.getNowPlaying()
+        assertEquals(listOf("pod:ep:1", "pod:ep:0"), queue.map { it.trackId })
+        assertTrue(queue.first().isVideoMedia)
+        assertFalse(queue.last().isVideoMedia)
+    }
+
+    @Test
+    fun finishingPodcastEpisodeAlwaysArchivesDeletesFileAndRemovesFromNowPlaying() = runTest {
+        val trackDao = FakeTrackDao(
+            listOf(
+                trackEntity(0, localUri = "/dl/ep0.mp4").copy(container = "mp4", positionMs = 1_500_000L),
+                trackEntity(1, localUri = "/dl/ep1.mp3")
+            )
+        )
+        val downloadController = FakeDownloadController(trackDao)
+        val nowPlayingDao = FakePodcastNowPlayingDao(trackDao)
+        val prefsRepo = PreferencesRepository(FakeDataStore())
+        prefsRepo.setPodcastAutoArchiveFinished(false)
+        prefsRepo.setPodcastAutoDeleteFinished(false)
+        prefsRepo.setPodcastAutoDownloadEnabled(false)
+
+        val repo = createRepository(
+            trackDao = trackDao,
+            downloadController = downloadController,
+            prefsRepo = prefsRepo,
+            nowPlayingDao = nowPlayingDao
+        )
+
+        repo.addEpisodeToNowPlaying("podcast-1", "pod:ep:0", downloadedAt = 1_000L)
+        repo.addEpisodeToNowPlaying("podcast-1", "pod:ep:1", downloadedAt = 2_000L)
+
+        repo.handleEpisodeFinished("podcast-1", "pod:ep:0")
+
+        val updated = trackDao.getTrackById("pod:ep:0")!!
+        assertTrue(updated.isFinished)
+        assertTrue(updated.isArchived)
+        assertEquals(0L, updated.positionMs)
+        assertNull(updated.localUri)
+        assertEquals(listOf("pod:ep:0"), downloadController.cancelledTrackIds)
+        assertEquals(listOf("pod:ep:0"), downloadController.deletedTrackIds)
+        assertEquals(listOf("pod:ep:1"), repo.getNowPlaying().map { it.trackId })
     }
 }

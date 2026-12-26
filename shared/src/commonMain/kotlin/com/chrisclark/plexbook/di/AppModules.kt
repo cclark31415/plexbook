@@ -33,7 +33,7 @@ val sharedModule = module {
     single { PodcastApiClient(get()) }
     single { PlaybackRepository(get(), get()) }
     single { LibraryRepository(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { PodcastRepository(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { PodcastRepository(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
 
     viewModel { LibraryViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { PlayerViewModel(get(), get(), get(), get(), get()) }

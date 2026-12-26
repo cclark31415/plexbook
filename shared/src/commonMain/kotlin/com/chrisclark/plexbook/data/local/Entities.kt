@@ -66,7 +66,8 @@ data class TrackEntity(
     @ColumnInfo(defaultValue = "0")
     val isFinished: Boolean = false,
     @ColumnInfo(defaultValue = "0")
-    val positionMs: Long = 0L
+    val positionMs: Long = 0L,
+    val chaptersUrl: String? = null
 )
 
 @Entity(
@@ -250,7 +251,8 @@ fun TrackEntity.toDomain(): Track = Track(
     description = description,
     isArchived = isArchived,
     isFinished = isFinished,
-    positionMs = positionMs
+    positionMs = positionMs,
+    chaptersUrl = chaptersUrl
 )
 
 fun Track.toEntity(): TrackEntity = TrackEntity(
@@ -268,7 +270,8 @@ fun Track.toEntity(): TrackEntity = TrackEntity(
     description = description,
     isArchived = isArchived,
     isFinished = isFinished,
-    positionMs = positionMs
+    positionMs = positionMs,
+    chaptersUrl = chaptersUrl
 )
 
 fun ChapterEntity.toDomain(): Chapter = Chapter(

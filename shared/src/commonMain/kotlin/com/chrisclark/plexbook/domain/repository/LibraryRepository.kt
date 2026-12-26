@@ -19,6 +19,7 @@ import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.PLEX_PLAYLIST_SECTION_KEY
 import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
 import com.chrisclark.plexbook.domain.model.PlaybackPosition
+import com.chrisclark.plexbook.domain.model.PodcastNowPlayingItem
 import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.model.isAudiobookSectionTitle
 import com.chrisclark.plexbook.domain.util.PlexTrackDeduplication
@@ -58,6 +59,11 @@ class LibraryRepository(
 
     fun observeTracksForBook(bookId: String): Flow<List<Track>> =
         trackDao.observeTracksForBook(bookId).map { rows ->
+            rows.map { it.toDomain() }
+        }
+
+    fun observePodcastNowPlayingItems(): Flow<List<PodcastNowPlayingItem>> =
+        podcastNowPlayingDao.observeNowPlayingItems().map { rows ->
             rows.map { it.toDomain() }
         }
 
@@ -512,20 +518,40 @@ class LibraryRepository(
                 positionMs = item.positionMs
             )
         }
-        val chapters = playableItems.mapIndexed { queueIndex, item ->
-            Chapter(
-                id = "$PODCAST_NOW_PLAYING_BOOK_ID-ch-$queueIndex",
-                bookId = PODCAST_NOW_PLAYING_BOOK_ID,
-                trackIndex = queueIndex,
-                chapterIndex = queueIndex,
-                title = if (item.podcastTitle.isNotBlank()) {
-                    "${item.episodeTitle} \u2014 ${item.podcastTitle}"
-                } else {
-                    item.episodeTitle
-                },
-                startOffsetMs = 0L,
-                endOffsetMs = item.durationMs.takeIf { it > 0L }
-            )
+        val chapters = mutableListOf<Chapter>()
+        playableItems.forEachIndexed { queueIndex, item ->
+            val trackChapters = chapterDao.getChaptersForTrack(item.bookId, item.trackIndex)
+            if (PodcastRepository.isIntraEpisodePodcastChapters(trackChapters)) {
+                trackChapters.forEachIndexed { cIdx, ch ->
+                    chapters.add(
+                        Chapter(
+                            id = "$PODCAST_NOW_PLAYING_BOOK_ID-${ch.id}",
+                            bookId = PODCAST_NOW_PLAYING_BOOK_ID,
+                            trackIndex = queueIndex,
+                            chapterIndex = cIdx,
+                            title = ch.title,
+                            startOffsetMs = ch.startOffsetMs,
+                            endOffsetMs = ch.endOffsetMs
+                        )
+                    )
+                }
+            } else {
+                chapters.add(
+                    Chapter(
+                        id = "$PODCAST_NOW_PLAYING_BOOK_ID-ch-$queueIndex",
+                        bookId = PODCAST_NOW_PLAYING_BOOK_ID,
+                        trackIndex = queueIndex,
+                        chapterIndex = 0,
+                        title = if (item.podcastTitle.isNotBlank()) {
+                            "${item.episodeTitle} \u2014 ${item.podcastTitle}"
+                        } else {
+                            item.episodeTitle
+                        },
+                        startOffsetMs = 0L,
+                        endOffsetMs = item.durationMs.takeIf { it > 0L }
+                    )
+                )
+            }
         }
         val first = playableItems.first()
         val totalDurationMs = tracks.sumOf { it.durationMs.coerceAtLeast(0L) }

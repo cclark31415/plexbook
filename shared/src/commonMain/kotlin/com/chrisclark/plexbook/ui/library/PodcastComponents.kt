@@ -1168,6 +1168,7 @@ private fun PodcastEpisodeRow(
     val canPlay = episode.isDownloaded || isOnline
 
     val metaParts = buildList {
+        if (episode.isVideoMedia) add("Video")
         if (episode.publishedAt > 0L) add(formatEpisodeDate(episode.publishedAt))
         if (episode.durationMs > 0L) add(TimeFormatter.formatDurationMs(episode.durationMs))
         if (episode.isFinished) add("Finished")
@@ -1706,10 +1707,11 @@ fun PodcastNowPlayingView(
                     val canPlay = item.isDownloaded || isOnline
 
                     val metaParts = buildList {
-                        if (item.podcastTitle.isNotBlank()) add(item.podcastTitle)
-                        if (item.durationMs > 0L) add(TimeFormatter.formatDurationMs(item.durationMs))
-                        if (item.positionMs > 0L) add("In progress")
-                    }
+                    if (item.isVideoMedia) add("Video")
+                    if (item.podcastTitle.isNotBlank()) add(item.podcastTitle)
+                    if (item.durationMs > 0L) add(TimeFormatter.formatDurationMs(item.durationMs))
+                    if (item.positionMs > 0L) add("In progress")
+                }
 
                     Surface(
                         modifier = Modifier

@@ -5,8 +5,13 @@ import androidx.lifecycle.viewModelScope
 import com.chrisclark.plexbook.data.prefs.PreferencesRepository
 import com.chrisclark.plexbook.domain.model.AppPreferences
 import com.chrisclark.plexbook.domain.model.Book
+import com.chrisclark.plexbook.domain.model.BookSource
+import com.chrisclark.plexbook.domain.model.BookWithProgress
 import com.chrisclark.plexbook.domain.model.DownloadProgress
+import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
 import com.chrisclark.plexbook.domain.model.PlaybackState
+import com.chrisclark.plexbook.domain.model.PlayerVisualMode
+import com.chrisclark.plexbook.domain.model.PodcastNowPlayingItem
 import com.chrisclark.plexbook.domain.model.ProgressScope
 import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
 import com.chrisclark.plexbook.domain.model.TimeDisplayMode
@@ -32,6 +37,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+enum class PlayerMode {
+    BOOKS,
+    MUSIC,
+    PODCASTS
+}
+
 data class PlayerUiState(
     val playbackState: PlaybackState = PlaybackState(),
     val preferences: AppPreferences = AppPreferences(),
@@ -45,20 +56,39 @@ data class PlayerUiState(
     val hasPodcasts: Boolean = false,
     val lastAudiobook: Book? = null,
     val lastMusicItem: Book? = null,
-    val lastPodcast: Book? = null
+    val lastPodcast: Book? = null,
+    val isVideoDisplayRequested: Boolean = false
 ) {
     val activeDownload: DownloadProgress?
         get() = playbackState.book?.id?.let { downloads[it] }
 
-    val hasBothModes: Boolean
-        get() = hasAudiobooks && hasMusic
+    val isVideoAvailable: Boolean
+        get() = playbackState.isVideoAvailable
 
-    val quickSwitchTarget: Book?
-        get() = when (playbackState.book?.isMusicOrPlaylist) {
-            true -> lastAudiobook
-            false -> lastMusicItem
-            null -> null
+    val effectiveVisualMode: PlayerVisualMode
+        get() = resolveEffectiveVisualMode(
+            isVideoAvailable = isVideoAvailable,
+            videoDisplayRequested = isVideoDisplayRequested,
+            spectrumEnabled = preferences.spectrumEnabled
+        )
+
+    val activeMode: PlayerMode?
+        get() = when {
+            playbackState.book == null -> null
+            playbackState.book.isPodcastItem -> PlayerMode.PODCASTS
+            playbackState.book.isMusicOrPlaylist -> PlayerMode.MUSIC
+            else -> PlayerMode.BOOKS
         }
+
+    val availableModes: List<PlayerMode>
+        get() = buildList {
+            if (hasAudiobooks || activeMode == PlayerMode.BOOKS) add(PlayerMode.BOOKS)
+            if (hasMusic || activeMode == PlayerMode.MUSIC) add(PlayerMode.MUSIC)
+            if (hasPodcasts || activeMode == PlayerMode.PODCASTS) add(PlayerMode.PODCASTS)
+        }
+
+    val hasMultipleModes: Boolean
+        get() = availableModes.size >= 2
 
     val effectiveTracks: List<Track>
         get() = liveTracks.ifEmpty { playbackState.tracks }
@@ -94,12 +124,32 @@ class PlayerViewModel(
     }
 
     private val _isLoadingBook = MutableStateFlow(false)
+    private val _videoDisplayRequested = MutableStateFlow(false)
+    private var suppressNextPodcastFinishNotice = false
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private val _navigateToLibrary = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val navigateToLibrary: SharedFlow<Unit> = _navigateToLibrary.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            var previousBook: Book? = null
+            audioPlayerController.playbackState.collect { state ->
+                val currentBook = state.book
+                if (previousBook?.isPodcastItem == true && currentBook == null && !_isLoadingBook.value) {
+                    if (suppressNextPodcastFinishNotice) {
+                        suppressNextPodcastFinishNotice = false
+                    } else {
+                        _messages.tryEmit("Episode finished — archived and removed.")
+                        _navigateToLibrary.tryEmit(Unit)
+                    }
+                }
+                previousBook = currentBook
+            }
+        }
+    }
 
     val spectrumBands: StateFlow<SpectrumSnapshot> = audioPlayerController.spectrumBands
 
@@ -126,9 +176,10 @@ class PlayerViewModel(
 
     private val switchModeSummaryFlow = combine(
         libraryRepository.observeAllBooks(),
+        libraryRepository.observePodcastNowPlayingItems(),
         preferencesRepository.preferences,
         networkMonitor.isOnline
-    ) { allBooks, prefs, online ->
+    ) { allBooks, podcastNowPlayingItems, prefs, online ->
         val audiobooks = allBooks.filter { it.book.isAudiobookLibraryItem }
         val musicItems = allBooks.filter { it.book.isMusicOrPlaylist }
         val podcasts = allBooks.filter { it.book.isPodcastItem }
@@ -150,17 +201,17 @@ class PlayerViewModel(
                 .maxByOrNull { it.position?.updatedAt ?: 0L }
                 ?.book
 
-        val resolvedPodcast = prefs.lastPlayedPodcastId
-            ?.let { id -> availablePodcasts.firstOrNull { it.book.id == id }?.book }
-            ?: availablePodcasts
-                .filter { it.position != null }
-                .maxByOrNull { it.position?.updatedAt ?: 0L }
-                ?.book
+        val resolvedPodcast = resolveLastPodcastTarget(
+            lastPlayedPodcastId = prefs.lastPlayedPodcastId,
+            availablePodcasts = availablePodcasts,
+            nowPlayingItems = podcastNowPlayingItems,
+            isOnline = online
+        )
 
         SwitchModeSummary(
             hasAudiobooks = audiobooks.isNotEmpty(),
             hasMusic = musicItems.isNotEmpty(),
-            hasPodcasts = podcasts.isNotEmpty(),
+            hasPodcasts = podcasts.isNotEmpty() || podcastNowPlayingItems.isNotEmpty(),
             lastAudiobook = resolvedAudiobook,
             lastMusicItem = resolvedMusic,
             lastPodcast = resolvedPodcast
@@ -172,6 +223,12 @@ class PlayerViewModel(
         val liveTracks: List<Track>,
         val prefs: AppPreferences,
         val switchSummary: SwitchModeSummary
+    )
+
+    private data class PlayerFlagsSnapshot(
+        val isOnline: Boolean,
+        val isLoadingBook: Boolean,
+        val isVideoDisplayRequested: Boolean
     )
 
     val uiState: StateFlow<PlayerUiState> = combine(
@@ -191,23 +248,29 @@ class PlayerViewModel(
         },
         downloadController.downloads,
         downloadController.trackDownloads,
-        networkMonitor.isOnline,
-        _isLoadingBook
-    ) { core, downloads, trackDownloads, online, loading ->
+        combine(
+            networkMonitor.isOnline,
+            _isLoadingBook,
+            _videoDisplayRequested
+        ) { online, loading, videoRequested ->
+            PlayerFlagsSnapshot(online, loading, videoRequested)
+        }
+    ) { core, downloads, trackDownloads, flags ->
         PlayerUiState(
             playbackState = core.playback,
             preferences = core.prefs,
             downloads = downloads,
             trackDownloads = trackDownloads,
             liveTracks = core.liveTracks,
-            isOnline = online,
-            isLoadingBook = loading,
+            isOnline = flags.isOnline,
+            isLoadingBook = flags.isLoadingBook,
             hasAudiobooks = core.switchSummary.hasAudiobooks,
             hasMusic = core.switchSummary.hasMusic,
             hasPodcasts = core.switchSummary.hasPodcasts,
             lastAudiobook = core.switchSummary.lastAudiobook,
             lastMusicItem = core.switchSummary.lastMusicItem,
-            lastPodcast = core.switchSummary.lastPodcast
+            lastPodcast = core.switchSummary.lastPodcast,
+            isVideoDisplayRequested = flags.isVideoDisplayRequested
         )
     }.stateIn(
         scope = viewModelScope,
@@ -336,11 +399,33 @@ class PlayerViewModel(
         }
     }
 
-    fun toggleSpectrum() {
-        viewModelScope.launch {
-            val current = preferencesRepository.preferences.first().spectrumEnabled
-            preferencesRepository.setSpectrumEnabled(!current)
+    fun selectVisualMode(mode: PlayerVisualMode) {
+        when (mode) {
+            PlayerVisualMode.VIDEO -> {
+                _videoDisplayRequested.value = true
+            }
+            PlayerVisualMode.SPECTRUM -> {
+                _videoDisplayRequested.value = false
+                viewModelScope.launch {
+                    preferencesRepository.setSpectrumEnabled(true)
+                }
+            }
+            PlayerVisualMode.ARTWORK -> {
+                _videoDisplayRequested.value = false
+                viewModelScope.launch {
+                    preferencesRepository.setSpectrumEnabled(false)
+                }
+            }
         }
+    }
+
+    fun toggleSpectrum() {
+        val current = uiState.value
+        val next = nextVisualMode(
+            current = current.effectiveVisualMode,
+            isVideoAvailable = current.isVideoAvailable
+        )
+        selectVisualMode(next)
     }
 
     fun toggleProgressScope() {
@@ -421,6 +506,7 @@ class PlayerViewModel(
             if (!networkMonitor.isOnline.value) {
                 val details = libraryRepository.loadBookDetails(book.id)
                 if (details == null || details.tracks.isEmpty()) {
+                    suppressNextPodcastFinishNotice = true
                     audioPlayerController.stopAndClear()
                     _navigateToLibrary.tryEmit(Unit)
                 } else if (isDeletingActiveTrack) {
@@ -473,11 +559,13 @@ class PlayerViewModel(
                             autoPlay = current.isPlaying
                         )
                     } else {
+                        suppressNextPodcastFinishNotice = true
                         audioPlayerController.stopAndClear()
                         _navigateToLibrary.tryEmit(Unit)
                     }
                 } else {
                     // Offline: stop local playback of deleted file and return to library
+                    suppressNextPodcastFinishNotice = true
                     audioPlayerController.stopAndClear()
                     _navigateToLibrary.tryEmit(Unit)
                 }
@@ -487,5 +575,73 @@ class PlayerViewModel(
 
     fun persistPositionNow() {
         audioPlayerController.persistCurrentPositionNow()
+    }
+}
+
+/**
+ * Resolves which podcast playback target should be opened when switching to Podcasts from the
+ * player mode switcher. Respects the virtual [PODCAST_NOW_PLAYING_BOOK_ID] queue as well as
+ * individual podcast feeds and offline availability.
+ */
+internal fun resolveLastPodcastTarget(
+    lastPlayedPodcastId: String?,
+    availablePodcasts: List<BookWithProgress>,
+    nowPlayingItems: List<PodcastNowPlayingItem>,
+    isOnline: Boolean
+): Book? {
+    val playableNowPlaying = if (isOnline) {
+        nowPlayingItems
+    } else {
+        nowPlayingItems.filter { it.isDownloaded }
+    }
+    val virtualNowPlayingBook = playableNowPlaying.firstOrNull()?.let { first ->
+        Book(
+            id = PODCAST_NOW_PLAYING_BOOK_ID,
+            source = BookSource.PODCAST,
+            title = "Now Playing",
+            sortTitle = "now playing",
+            author = first.podcastTitle,
+            thumbUrl = first.podcastThumbUrl,
+            cachedThumbPath = first.podcastCachedThumbPath,
+            totalDurationMs = playableNowPlaying.sumOf { it.durationMs.coerceAtLeast(0L) },
+            isDownloaded = playableNowPlaying.all { it.isDownloaded },
+            librarySectionTitle = "Podcasts"
+        )
+    }
+
+    return when (lastPlayedPodcastId) {
+        PODCAST_NOW_PLAYING_BOOK_ID -> virtualNowPlayingBook
+        null -> null
+        else -> availablePodcasts.firstOrNull { it.book.id == lastPlayedPodcastId }?.book
+    } ?: virtualNowPlayingBook
+        ?: availablePodcasts
+            .filter { it.position != null }
+            .maxByOrNull { it.position?.updatedAt ?: 0L }
+            ?.book
+}
+
+internal fun resolveEffectiveVisualMode(
+    isVideoAvailable: Boolean,
+    videoDisplayRequested: Boolean,
+    spectrumEnabled: Boolean
+): PlayerVisualMode = when {
+    isVideoAvailable && videoDisplayRequested -> PlayerVisualMode.VIDEO
+    spectrumEnabled -> PlayerVisualMode.SPECTRUM
+    else -> PlayerVisualMode.ARTWORK
+}
+
+internal fun nextVisualMode(
+    current: PlayerVisualMode,
+    isVideoAvailable: Boolean
+): PlayerVisualMode = if (isVideoAvailable) {
+    when (current) {
+        PlayerVisualMode.ARTWORK -> PlayerVisualMode.SPECTRUM
+        PlayerVisualMode.SPECTRUM -> PlayerVisualMode.VIDEO
+        PlayerVisualMode.VIDEO -> PlayerVisualMode.ARTWORK
+    }
+} else {
+    when (current) {
+        PlayerVisualMode.ARTWORK -> PlayerVisualMode.SPECTRUM
+        PlayerVisualMode.SPECTRUM, PlayerVisualMode.VIDEO -> PlayerVisualMode.ARTWORK
     }
 }

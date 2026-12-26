@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,6 +106,7 @@ import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.DownloadStatus
 import com.chrisclark.plexbook.domain.model.MusicTrackDisplayInfo
+import com.chrisclark.plexbook.domain.model.PlayerVisualMode
 import com.chrisclark.plexbook.domain.model.ProgressScope
 import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
 import com.chrisclark.plexbook.domain.model.TimeDisplayMode
@@ -110,6 +114,7 @@ import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.model.resolveMusicTrackDisplayInfo
 import com.chrisclark.plexbook.domain.util.ChapterTimeCalculator
 import com.chrisclark.plexbook.domain.util.TimeFormatter
+import com.chrisclark.plexbook.platform.PlatformVideoSurface
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
 import com.chrisclark.plexbook.ui.components.ChapterSelectionSheet
 import com.chrisclark.plexbook.ui.components.OfflineBanner
@@ -145,12 +150,21 @@ fun PlayerScreen(
     onCancelTrackDownload: (String) -> Unit = {},
     onDeleteTrackDownload: (String) -> Unit = {},
     onSwitchToBooks: () -> Unit = onBack,
-    onSwitchToMusic: () -> Unit = onBack
+    onSwitchToMusic: () -> Unit = onBack,
+    onSwitchToPodcasts: () -> Unit = onBack,
+    onSelectVisualMode: (PlayerVisualMode) -> Unit = { onToggleSpectrum() },
+    isFullscreenVideoActive: Boolean = false,
+    onEnterFullscreenVideo: () -> Unit = {}
 ) {
     val extendedColors = LocalPlexBookColors.current
     val playback = uiState.playbackState
     val book = playback.book
     val isMusicMode = book?.isMusicOrPlaylist == true
+    val activeMode = uiState.activeMode
+    val availableModes = uiState.availableModes
+    val hasMultipleModes = uiState.hasMultipleModes
+    val effectiveVisualMode = uiState.effectiveVisualMode
+    val isVideoAvailable = uiState.isVideoAvailable
 
     var showChapterSheet by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
@@ -180,7 +194,7 @@ fun PlayerScreen(
                 }
             )
     ) {
-        // Player top bar with Library back button, Books/Music quick switcher & spectrum toggle
+        // Player top bar with Library back button, Books/Music/Podcasts quick switcher & spectrum toggle
         Surface(
             color = extendedColors.panel,
             shadowElevation = 2.dp,
@@ -188,12 +202,21 @@ fun PlayerScreen(
         ) {
             Column {
                 val compactTopBar = layoutInfo.widthDp < 430
+                val hasThreeModes = availableModes.size >= 3
+                val showLibraryLabel = !hasThreeModes || layoutInfo.widthDp >= 500
+                val showSpectrumLabel = if (hasThreeModes) {
+                    layoutInfo.widthDp >= 500
+                } else {
+                    !compactTopBar || !hasMultipleModes
+                }
+                val compactSwitcher = if (hasThreeModes) layoutInfo.widthDp < 500 else compactTopBar
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
                         onClick = onBack,
@@ -203,7 +226,7 @@ fun PlayerScreen(
                     ) {
                         Row(
                             modifier = Modifier.padding(
-                                horizontal = if (compactTopBar) 10.dp else 12.dp,
+                                horizontal = if (!showLibraryLabel) 9.dp else if (compactTopBar) 10.dp else 12.dp,
                                 vertical = 7.dp
                             ),
                             verticalAlignment = Alignment.CenterVertically,
@@ -215,86 +238,126 @@ fun PlayerScreen(
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(16.dp)
                             )
+                            if (showLibraryLabel) {
+                                Text(
+                                    text = "Library",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (hasMultipleModes) {
+                            PlayerModeSwitcher(
+                                availableModes = availableModes,
+                                activeMode = activeMode,
+                                compact = compactSwitcher,
+                                onSelectMode = { mode ->
+                                    if (mode != activeMode) {
+                                        when (mode) {
+                                            PlayerMode.BOOKS -> onSwitchToBooks()
+                                            PlayerMode.MUSIC -> onSwitchToMusic()
+                                            PlayerMode.PODCASTS -> onSwitchToPodcasts()
+                                        }
+                                    }
+                                }
+                            )
+                        } else {
                             Text(
-                                text = "Library",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                text = "PlexBook",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = extendedColors.accentDark,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
 
-                    if (uiState.hasBothModes) {
-                        PlayerModeSwitcher(
-                            isMusicMode = isMusicMode,
-                            compact = compactTopBar,
-                            onSelectBooks = {
-                                if (isMusicMode) onSwitchToBooks()
-                            },
-                            onSelectMusic = {
-                                if (!isMusicMode) onSwitchToMusic()
-                            }
-                        )
+                    val isVisualAccentActive = effectiveVisualMode != PlayerVisualMode.ARTWORK
+                    val visualToggleIcon = if (isVideoAvailable) {
+                        when (effectiveVisualMode) {
+                            PlayerVisualMode.ARTWORK -> Icons.Rounded.Album
+                            PlayerVisualMode.SPECTRUM -> Icons.Rounded.GraphicEq
+                            PlayerVisualMode.VIDEO -> Icons.Rounded.Videocam
+                        }
+                    } else if (effectiveVisualMode == PlayerVisualMode.SPECTRUM) {
+                        Icons.Rounded.Album
                     } else {
-                        Text(
-                            text = "PlexBook",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = extendedColors.accentDark
-                        )
+                        Icons.Rounded.GraphicEq
+                    }
+                    val visualToggleLabel = if (isVideoAvailable) {
+                        when (effectiveVisualMode) {
+                            PlayerVisualMode.ARTWORK -> "Art"
+                            PlayerVisualMode.SPECTRUM -> "Spectrum"
+                            PlayerVisualMode.VIDEO -> "Video"
+                        }
+                    } else if (effectiveVisualMode == PlayerVisualMode.SPECTRUM) {
+                        "Art"
+                    } else {
+                        "Spectrum"
+                    }
+                    val visualToggleDescription = if (isVideoAvailable) {
+                        "Switch display mode (currently $visualToggleLabel)"
+                    } else if (effectiveVisualMode == PlayerVisualMode.SPECTRUM) {
+                        "Show album art"
+                    } else {
+                        "Show audio spectrum"
                     }
 
                     Surface(
                         onClick = onToggleSpectrum,
                         shape = RoundedCornerShape(8.dp),
-                        color = if (uiState.preferences.spectrumEnabled) {
+                        color = if (isVisualAccentActive) {
                             extendedColors.accentLight
                         } else {
                             MaterialTheme.colorScheme.background
                         },
                         border = BorderStroke(
                             1.dp,
-                            if (uiState.preferences.spectrumEnabled) extendedColors.accent else extendedColors.border
+                            if (isVisualAccentActive) extendedColors.accent else extendedColors.border
                         )
                     ) {
                         Row(
                             modifier = Modifier.padding(
-                                horizontal = if (compactTopBar && uiState.hasBothModes) 9.dp else 10.dp,
+                                horizontal = if (!showSpectrumLabel) 9.dp else 10.dp,
                                 vertical = 7.dp
                             ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = if (uiState.preferences.spectrumEnabled) {
-                                    Icons.Rounded.Album
-                                } else {
-                                    Icons.Rounded.GraphicEq
-                                },
-                                contentDescription = if (uiState.preferences.spectrumEnabled) {
-                                    "Show album art"
-                                } else {
-                                    "Show audio spectrum"
-                                },
-                                tint = if (uiState.preferences.spectrumEnabled) {
+                                imageVector = visualToggleIcon,
+                                contentDescription = visualToggleDescription,
+                                tint = if (isVisualAccentActive) {
                                     extendedColors.accentDark
                                 } else {
                                     extendedColors.muted
                                 },
                                 modifier = Modifier.size(16.dp)
                             )
-                            if (!compactTopBar || !uiState.hasBothModes) {
+                            if (showSpectrumLabel) {
                                 Text(
-                                    text = if (uiState.preferences.spectrumEnabled) "Art" else "Spectrum",
+                                    text = visualToggleLabel,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Medium,
-                                    color = if (uiState.preferences.spectrumEnabled) {
+                                    color = if (isVisualAccentActive) {
                                         extendedColors.accentDark
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
-                                    }
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -368,14 +431,25 @@ fun PlayerScreen(
                         ) {
                             ArtworkOrSpectrumBox(
                                 book = book,
-                                showSpectrum = uiState.preferences.spectrumEnabled,
+                                visualMode = effectiveVisualMode,
+                                isVideoAvailable = isVideoAvailable,
+                                videoAspectRatio = playback.videoAspectRatio,
+                                isFullscreenVideoActive = isFullscreenVideoActive,
                                 spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
-                                onToggleSpectrum = onToggleSpectrum,
+                                onCycleVisualMode = onToggleSpectrum,
+                                onSelectVisualMode = onSelectVisualMode,
+                                onEnterFullscreenVideo = onEnterFullscreenVideo,
                                 cornerRadius = if (isMusicMode) 16.dp else 12.dp,
                                 modifier = Modifier
                                     .fillMaxHeight(0.84f)
-                                    .aspectRatio(1f)
+                                    .aspectRatio(
+                                        if (effectiveVisualMode == PlayerVisualMode.VIDEO && playback.videoAspectRatio >= 1.15f) {
+                                            playback.videoAspectRatio.coerceIn(1.2f, 2.0f)
+                                        } else {
+                                            1f
+                                        }
+                                    )
                             )
                             Column(
                                 modifier = Modifier.weight(1f, fill = false),
@@ -507,12 +581,24 @@ fun PlayerScreen(
                         ) {
                             ArtworkOrSpectrumBox(
                                 book = book,
-                                showSpectrum = uiState.preferences.spectrumEnabled,
+                                visualMode = effectiveVisualMode,
+                                isVideoAvailable = isVideoAvailable,
+                                videoAspectRatio = playback.videoAspectRatio,
+                                isFullscreenVideoActive = isFullscreenVideoActive,
                                 spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
-                                onToggleSpectrum = onToggleSpectrum,
+                                onCycleVisualMode = onToggleSpectrum,
+                                onSelectVisualMode = onSelectVisualMode,
+                                onEnterFullscreenVideo = onEnterFullscreenVideo,
                                 cornerRadius = if (isMusicMode) 16.dp else 12.dp,
-                                modifier = Modifier.size(twoPaneArtSize)
+                                modifier = if (effectiveVisualMode == PlayerVisualMode.VIDEO && playback.videoAspectRatio >= 1.15f) {
+                                    Modifier
+                                        .widthIn(max = twoPaneArtSize * 1.25f)
+                                        .fillMaxWidth()
+                                        .aspectRatio(playback.videoAspectRatio.coerceIn(1.2f, 2.2f))
+                                } else {
+                                    Modifier.size(twoPaneArtSize)
+                                }
                             )
                         }
 
@@ -633,12 +719,24 @@ fun PlayerScreen(
                         ) {
                             ArtworkOrSpectrumBox(
                                 book = book,
-                                showSpectrum = uiState.preferences.spectrumEnabled,
+                                visualMode = effectiveVisualMode,
+                                isVideoAvailable = isVideoAvailable,
+                                videoAspectRatio = playback.videoAspectRatio,
+                                isFullscreenVideoActive = isFullscreenVideoActive,
                                 spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
-                                onToggleSpectrum = onToggleSpectrum,
+                                onCycleVisualMode = onToggleSpectrum,
+                                onSelectVisualMode = onSelectVisualMode,
+                                onEnterFullscreenVideo = onEnterFullscreenVideo,
                                 cornerRadius = if (isMusicMode) 16.dp else 12.dp,
-                                modifier = Modifier.size(compactArtSize)
+                                modifier = if (effectiveVisualMode == PlayerVisualMode.VIDEO && playback.videoAspectRatio >= 1.15f) {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 520.dp)
+                                        .aspectRatio(playback.videoAspectRatio.coerceIn(1.2f, 2.2f))
+                                } else {
+                                    Modifier.size(compactArtSize)
+                                }
                             )
 
                             if (musicDisplayInfo != null) {
@@ -725,11 +823,14 @@ fun PlayerScreen(
             currentChapterIndex = playback.currentChapterIndex,
             onSelectChapter = onSelectChapter,
             onDismiss = { showChapterSheet = false },
-            title = if (isMusicOrPlaylist) book.title else "Select Chapter",
+            title = if (isMusicOrPlaylist || book.isPodcastItem) book.title else "Select Chapter",
             tracks = uiState.effectiveTracks,
             trackDownloads = uiState.trackDownloads,
             allowTrackDownload = allowTrackDownloads,
             isMusicQueue = isMusicOrPlaylist,
+            isPodcast = book.isPodcastItem,
+            currentTrackIndex = playback.currentTrackIndex,
+            isPodcastNowPlaying = book.isPodcastNowPlayingQueue,
             isOnline = uiState.isOnline,
             onDownloadTrack = onDownloadTrack,
             onCancelTrackDownload = onCancelTrackDownload,
@@ -844,74 +945,72 @@ fun PlayerScreen(
 
 @Composable
 private fun PlayerModeSwitcher(
-    isMusicMode: Boolean,
+    availableModes: List<PlayerMode>,
+    activeMode: PlayerMode?,
     compact: Boolean,
-    onSelectBooks: () -> Unit,
-    onSelectMusic: () -> Unit
+    onSelectMode: (PlayerMode) -> Unit
 ) {
     val extendedColors = LocalPlexBookColors.current
+    val threeModes = availableModes.size >= 3
+    val hPad = when {
+        compact && threeModes -> 8.dp
+        compact -> 9.dp
+        else -> 12.dp
+    }
+    val iconSize = if (compact && threeModes) 13.dp else 14.dp
+    val innerSpacing = if (compact && threeModes) 3.dp else 4.dp
+
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.background,
         border = BorderStroke(1.dp, extendedColors.border)
     ) {
         Row(
-            modifier = Modifier.padding(2.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            val hPad = if (compact) 9.dp else 12.dp
-            Surface(
-                onClick = onSelectBooks,
-                shape = RoundedCornerShape(8.dp),
-                color = if (!isMusicMode) extendedColors.accentLight else androidx.compose.ui.graphics.Color.Transparent,
-                border = if (!isMusicMode) BorderStroke(1.dp, extendedColors.accent) else null
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = hPad, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Headphones,
-                        contentDescription = null,
-                        tint = if (!isMusicMode) extendedColors.accentDark else extendedColors.muted,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Books",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (!isMusicMode) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        color = if (!isMusicMode) extendedColors.accentDark else extendedColors.muted
-                    )
+            availableModes.forEach { mode ->
+                val isSelected = mode == activeMode
+                val label = when (mode) {
+                    PlayerMode.BOOKS -> "Books"
+                    PlayerMode.MUSIC -> "Music"
+                    PlayerMode.PODCASTS -> "Podcasts"
                 }
-            }
-
-            Surface(
-                onClick = onSelectMusic,
-                shape = RoundedCornerShape(8.dp),
-                color = if (isMusicMode) extendedColors.accentLight else androidx.compose.ui.graphics.Color.Transparent,
-                border = if (isMusicMode) BorderStroke(1.dp, extendedColors.accent) else null
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = hPad, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                val icon = when (mode) {
+                    PlayerMode.BOOKS -> Icons.Rounded.Headphones
+                    PlayerMode.MUSIC -> Icons.Rounded.LibraryMusic
+                    PlayerMode.PODCASTS -> Icons.Rounded.Podcasts
+                }
+                Surface(
+                    onClick = { onSelectMode(mode) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) extendedColors.accentLight else androidx.compose.ui.graphics.Color.Transparent,
+                    border = if (isSelected) BorderStroke(1.dp, extendedColors.accent) else null
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LibraryMusic,
-                        contentDescription = null,
-                        tint = if (isMusicMode) extendedColors.accentDark else extendedColors.muted,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Music",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isMusicMode) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        color = if (isMusicMode) extendedColors.accentDark else extendedColors.muted
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = hPad, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(innerSpacing)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (isSelected) extendedColors.accentDark else extendedColors.muted,
+                            modifier = Modifier.size(iconSize)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (isSelected) extendedColors.accentDark else extendedColors.muted,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -921,51 +1020,157 @@ private fun PlayerModeSwitcher(
 @Composable
 private fun ArtworkOrSpectrumBox(
     book: Book,
-    showSpectrum: Boolean,
+    visualMode: PlayerVisualMode,
+    isVideoAvailable: Boolean,
+    videoAspectRatio: Float,
+    isFullscreenVideoActive: Boolean,
     spectrumBandsFlow: StateFlow<SpectrumSnapshot>,
     isPlaying: Boolean,
-    onToggleSpectrum: () -> Unit,
+    onCycleVisualMode: () -> Unit,
+    onSelectVisualMode: (PlayerVisualMode) -> Unit,
+    onEnterFullscreenVideo: () -> Unit,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 12.dp
 ) {
     val extendedColors = LocalPlexBookColors.current
     val shape = RoundedCornerShape(cornerRadius)
+    val showingVideo = visualMode == PlayerVisualMode.VIDEO && isVideoAvailable
+
     Box(
         modifier = modifier
             .shadow(elevation = if (book.isMusicOrPlaylist) 12.dp else 8.dp, shape = shape, clip = false)
             .clip(shape)
-            .background(extendedColors.artworkBackground)
+            .background(if (showingVideo) androidx.compose.ui.graphics.Color.Black else extendedColors.artworkBackground)
             .border(1.dp, extendedColors.border.copy(alpha = 0.7f), shape)
-            .clickable(onClick = onToggleSpectrum),
+            .clickable(
+                onClick = {
+                    if (showingVideo) onEnterFullscreenVideo() else onCycleVisualMode()
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
-        if (showSpectrum) {
-            val spectrumSnapshot by spectrumBandsFlow.collectAsState()
-            SpectrumCanvas(
-                snapshot = spectrumSnapshot,
-                isPlaying = isPlaying,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            val art = book.displayArtwork
-            if (art != null) {
-                AsyncImage(
-                    model = art,
-                    contentDescription = "${book.title} cover art (tap to toggle spectrum)",
-                    contentScale = ContentScale.Crop,
+        when {
+            showingVideo -> {
+                if (!isFullscreenVideoActive) {
+                    PlatformVideoSurface(
+                        aspectRatio = videoAspectRatio,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            visualMode == PlayerVisualMode.SPECTRUM -> {
+                val spectrumSnapshot by spectrumBandsFlow.collectAsState()
+                SpectrumCanvas(
+                    snapshot = spectrumSnapshot,
+                    isPlaying = isPlaying,
+                    showToggleHint = !isVideoAvailable,
                     modifier = Modifier.fillMaxSize()
                 )
-            } else {
+            }
+            else -> {
+                val art = book.displayArtwork
+                if (art != null) {
+                    AsyncImage(
+                        model = art,
+                        contentDescription = "${book.title} cover art (tap to switch view)",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = when {
+                            book.isPodcastItem -> Icons.Rounded.Podcasts
+                            book.isMusicOrPlaylist -> Icons.Rounded.MusicNote
+                            else -> Icons.Rounded.Headphones
+                        },
+                        contentDescription = null,
+                        tint = extendedColors.muted.copy(alpha = 0.45f),
+                        modifier = Modifier.size(64.dp)
+                    )
+                }
+            }
+        }
+
+        if (showingVideo) {
+            Surface(
+                onClick = onEnterFullscreenVideo,
+                shape = CircleShape,
+                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.58f),
+                border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            ) {
                 Icon(
-                    imageVector = when {
-                        book.isPodcastItem -> Icons.Rounded.Podcasts
-                        book.isMusicOrPlaylist -> Icons.Rounded.MusicNote
-                        else -> Icons.Rounded.Headphones
-                    },
-                    contentDescription = null,
-                    tint = extendedColors.muted.copy(alpha = 0.45f),
-                    modifier = Modifier.size(64.dp)
+                    imageVector = Icons.Rounded.Fullscreen,
+                    contentDescription = "Fullscreen video",
+                    tint = androidx.compose.ui.graphics.Color.White,
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .size(20.dp)
                 )
+            }
+        }
+
+        if (isVideoAvailable) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.64f),
+                border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    listOf(
+                        PlayerVisualMode.ARTWORK,
+                        PlayerVisualMode.SPECTRUM,
+                        PlayerVisualMode.VIDEO
+                    ).forEach { mode ->
+                        val label = when (mode) {
+                            PlayerVisualMode.ARTWORK -> "Art"
+                            PlayerVisualMode.SPECTRUM -> "Spectrum"
+                            PlayerVisualMode.VIDEO -> "Video"
+                        }
+                        val icon = when (mode) {
+                            PlayerVisualMode.ARTWORK -> Icons.Rounded.Album
+                            PlayerVisualMode.SPECTRUM -> Icons.Rounded.GraphicEq
+                            PlayerVisualMode.VIDEO -> Icons.Rounded.Videocam
+                        }
+                        val selected = mode == visualMode
+                        Surface(
+                            onClick = { onSelectVisualMode(mode) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) extendedColors.accent else androidx.compose.ui.graphics.Color.Transparent
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (selected) WarmLightText else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) WarmLightText else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1841,6 +2046,11 @@ private fun PlayerControlsSection(
         scope = uiState.preferences.progressScope,
         timeDisplayMode = uiState.preferences.timeDisplayMode
     )
+    val isPodcast = book?.isPodcastItem == true
+    val currentTrackChapters = remember(playback.chapters, playback.currentTrackIndex) {
+        playback.chapters.filter { it.trackIndex == playback.currentTrackIndex }
+    }
+    val hasPodcastIntraChapters = isPodcast && currentTrackChapters.size > 1
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -1850,26 +2060,57 @@ private fun PlayerControlsSection(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isWide) Alignment.Start else Alignment.CenterHorizontally
     ) {
-        // Scrubber slider matching `.player-progress`
-        Slider(
-            value = sliderValue,
-            onValueChange = {
-                isDragging = true
-                dragFraction = it
-            },
-            onValueChangeFinished = {
-                isDragging = false
-                onSeekFraction(dragFraction)
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = extendedColors.accent,
-                activeTrackColor = extendedColors.seekFill,
-                inactiveTrackColor = extendedColors.seekTrack
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
+        // Scrubber slider matching `.player-progress` (with subtle chapter tick marks for podcast chapters)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Slider(
+                value = sliderValue,
+                onValueChange = {
+                    isDragging = true
+                    dragFraction = it
+                },
+                onValueChangeFinished = {
+                    isDragging = false
+                    onSeekFraction(dragFraction)
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = extendedColors.accent,
+                    activeTrackColor = extendedColors.seekFill,
+                    inactiveTrackColor = extendedColors.seekTrack
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (hasPodcastIntraChapters && scrubber.totalMs > 0L) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 10.dp)
+                ) {
+                    val y = size.height / 2f
+                    val activeChapterId = playback.currentChapter?.id
+                    currentTrackChapters.forEach { ch ->
+                        if (ch.startOffsetMs > 0L && ch.startOffsetMs < scrubber.totalMs) {
+                            val frac = (ch.startOffsetMs.toFloat() / scrubber.totalMs.toFloat())
+                                .coerceIn(0f, 1f)
+                            val x = size.width * frac
+                            val isActiveTick = ch.id == activeChapterId
+                            drawCircle(
+                                color = if (isActiveTick) {
+                                    extendedColors.accent
+                                } else {
+                                    extendedColors.muted.copy(alpha = 0.55f)
+                                },
+                                radius = if (isActiveTick) 2.6.dp.toPx() else 2.0.dp.toPx(),
+                                center = Offset(x, y)
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
-        // Tappable left (#currentTime -> toggles Chapter / Full Book) & right (#totalTime -> Total / Remaining)
+        // Tappable left (#currentTime -> toggles Chapter / Full Book for audiobooks) & right (#totalTime -> Total / Remaining)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1878,7 +2119,9 @@ private fun PlayerControlsSection(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onToggleProgressScope)
+                    .then(
+                        if (!isPodcast) Modifier.clickable(onClick = onToggleProgressScope) else Modifier
+                    )
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1892,10 +2135,10 @@ private fun PlayerControlsSection(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = if (uiState.preferences.progressScope == ProgressScope.CURRENT_CHAPTER) {
-                        "CHAPTER"
-                    } else {
-                        "BOOK"
+                    text = when {
+                        isPodcast -> "EPISODE"
+                        uiState.preferences.progressScope == ProgressScope.CURRENT_CHAPTER -> "CHAPTER"
+                        else -> "BOOK"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 10.sp,
@@ -2044,19 +2287,50 @@ private fun PlayerControlsSection(
                 }
             }
 
-            // CHAPTER / TRACK picker button
+            // CHAPTER / EPISODE / TRACK picker button
             val isMusicOrPlaylist = book != null && (book.isMusicLibraryItem || book.isPlaylistItem)
-            val pickerHeaderPrefix = if (isMusicOrPlaylist) "TRACK" else "CHAPTER"
+            val pickerHeaderLabel = when {
+                hasPodcastIntraChapters -> {
+                    val localChapterIdx = currentTrackChapters
+                        .indexOfFirst { it.id == playback.currentChapter?.id }
+                        .coerceAtLeast(0)
+                    "CHAPTER (${localChapterIdx + 1}/${currentTrackChapters.size})"
+                }
+                isPodcast -> {
+                    val prefix = if (book.isPodcastNowPlayingQueue) "UP NEXT" else "EPISODE"
+                    if (playback.tracks.isNotEmpty()) {
+                        "$prefix (${playback.currentTrackIndex + 1}/${playback.tracks.size})"
+                    } else {
+                        prefix
+                    }
+                }
+                isMusicOrPlaylist -> {
+                    if (playback.chapters.isNotEmpty()) {
+                        "TRACK (${playback.currentChapterIndex + 1}/${playback.chapters.size})"
+                    } else {
+                        "TRACK"
+                    }
+                }
+                else -> {
+                    if (playback.chapters.isNotEmpty()) {
+                        "CHAPTER (${playback.currentChapterIndex + 1}/${playback.chapters.size})"
+                    } else {
+                        "CHAPTER"
+                    }
+                }
+            }
+            val pickerButtonTitle = when {
+                hasPodcastIntraChapters -> playback.currentChapter?.title ?: "Select Chapter"
+                isPodcast -> playback.currentTrack?.title ?: playback.currentChapter?.title ?: "Select Episode"
+                isMusicOrPlaylist -> playback.currentChapter?.title ?: "Select Track"
+                else -> playback.currentChapter?.title ?: "Select Chapter"
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = if (playback.chapters.isNotEmpty()) {
-                        "$pickerHeaderPrefix (${playback.currentChapterIndex + 1}/${playback.chapters.size})"
-                    } else {
-                        pickerHeaderPrefix
-                    },
+                    text = pickerHeaderLabel,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -2079,8 +2353,7 @@ private fun PlayerControlsSection(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = playback.currentChapter?.title
-                                ?: if (isMusicOrPlaylist) "Select Track" else "Select Chapter",
+                            text = pickerButtonTitle,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,

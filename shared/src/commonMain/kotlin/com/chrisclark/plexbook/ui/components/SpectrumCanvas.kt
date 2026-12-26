@@ -31,7 +31,8 @@ private val PeakMarkerColor = Color(0xFFFFF3C4)
 fun SpectrumCanvas(
     snapshot: SpectrumSnapshot,
     isPlaying: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showToggleHint: Boolean = true
 ) {
     val extendedColors = LocalPlexBookColors.current
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -107,7 +108,7 @@ fun SpectrumCanvas(
             }
         }
 
-        if (!isPlaying) {
+        if (showToggleHint && !isPlaying) {
             Text(
                 text = "Tap to show album art",
                 style = MaterialTheme.typography.labelMedium,

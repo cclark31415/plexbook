@@ -483,8 +483,9 @@ class LibraryViewModel(
     )
 
     init {
-        // Initial library sync if online and connected
+        // Ensure all downloaded podcast episodes are queued in Now Playing, then sync if online
         viewModelScope.launch {
+            runCatching { podcastRepository.syncDownloadedEpisodesIntoNowPlaying() }
             if (networkMonitor.isOnline.value) {
                 refreshLibrary(silent = true)
             }

@@ -115,6 +115,9 @@ interface ChapterDao {
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY trackIndex ASC, chapterIndex ASC")
     suspend fun getChaptersForBook(bookId: String): List<ChapterEntity>
 
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId AND trackIndex = :trackIndex ORDER BY chapterIndex ASC")
+    suspend fun getChaptersForTrack(bookId: String, trackIndex: Int): List<ChapterEntity>
+
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY trackIndex ASC, chapterIndex ASC")
     fun observeChaptersForBook(bookId: String): Flow<List<ChapterEntity>>
 
@@ -123,6 +126,9 @@ interface ChapterDao {
 
     @Query("DELETE FROM chapters WHERE bookId = :bookId")
     suspend fun deleteChaptersForBook(bookId: String)
+
+    @Query("DELETE FROM chapters WHERE bookId = :bookId AND trackIndex = :trackIndex")
+    suspend fun deleteChaptersForTrack(bookId: String, trackIndex: Int)
 }
 
 @Dao

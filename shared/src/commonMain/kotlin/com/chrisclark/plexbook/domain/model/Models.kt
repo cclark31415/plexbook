@@ -196,6 +196,27 @@ data class ArtistGroup(
     val albums: List<BookWithProgress>
 )
 
+val VIDEO_CONTAINER_EXTENSIONS: Set<String> = setOf(
+    "mp4", "m4v", "mov", "webm", "mkv", "3gp", "3g2", "ts", "avi"
+)
+
+fun isVideoContainer(container: String?): Boolean {
+    val clean = container?.trim()?.lowercase().orEmpty()
+    return clean in VIDEO_CONTAINER_EXTENSIONS || clean.startsWith("video/")
+}
+
+fun isVideoMediaUrl(url: String?): Boolean {
+    val cleanPath = url?.substringBefore('?')?.substringBefore('#') ?: return false
+    val ext = cleanPath.substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
+    return ext in VIDEO_CONTAINER_EXTENSIONS
+}
+
+enum class PlayerVisualMode {
+    ARTWORK,
+    SPECTRUM,
+    VIDEO
+}
+
 data class Track(
     val id: String,
     val bookId: String,
@@ -211,13 +232,17 @@ data class Track(
     val description: String? = null,
     val isArchived: Boolean = false,
     val isFinished: Boolean = false,
-    val positionMs: Long = 0L
+    val positionMs: Long = 0L,
+    val chaptersUrl: String? = null
 ) {
     val playableUri: String?
         get() = localUri?.takeIf { it.isNotBlank() } ?: streamUrl?.takeIf { it.isNotBlank() }
 
     val isDownloaded: Boolean
         get() = !localUri.isNullOrBlank()
+
+    val isVideoMedia: Boolean
+        get() = isVideoContainer(container) || isVideoMediaUrl(localUri) || isVideoMediaUrl(streamUrl)
 }
 
 data class PodcastFeed(
@@ -272,6 +297,9 @@ data class PodcastNowPlayingItem(
 
     val isDownloaded: Boolean
         get() = !localUri.isNullOrBlank()
+
+    val isVideoMedia: Boolean
+        get() = isVideoContainer(container) || isVideoMediaUrl(localUri) || isVideoMediaUrl(streamUrl)
 }
 
 data class HomeCollectionTile(
@@ -334,13 +362,18 @@ data class PlaybackState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val playbackSpeed: Float = 1.0f,
-    val error: String? = null
+    val error: String? = null,
+    val hasVideoTrack: Boolean = false,
+    val videoAspectRatio: Float = 16f / 9f
 ) {
     val currentTrack: Track?
         get() = tracks.getOrNull(currentTrackIndex)
 
     val currentChapter: Chapter?
         get() = chapters.getOrNull(currentChapterIndex)
+
+    val isVideoAvailable: Boolean
+        get() = hasVideoTrack || (currentTrack?.isVideoMedia == true)
 
     val totalBookDurationMs: Long
         get() {

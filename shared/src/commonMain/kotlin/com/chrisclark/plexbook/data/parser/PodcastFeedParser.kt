@@ -1,5 +1,7 @@
 package com.chrisclark.plexbook.data.parser
 
+import com.chrisclark.plexbook.domain.model.ParsedChapter
+
 data class ParsedPodcastEpisode(
     val guid: String,
     val title: String,
@@ -7,7 +9,10 @@ data class ParsedPodcastEpisode(
     val container: String,
     val durationMs: Long,
     val publishedAtMs: Long,
-    val description: String?
+    val description: String?,
+    val chaptersUrl: String? = null,
+    val inlineChapters: List<ParsedChapter> = emptyList(),
+    val inlineChaptersFromDescription: Boolean = false
 )
 
 data class ParsedPodcastFeed(
@@ -89,12 +94,29 @@ object PodcastFeedParser {
                 ?: extractTagText(block, "dc:date")
             val publishedAtMs = parseDateToEpochMs(pubDateStr)
 
+            val rawDescriptionSource = extractTagText(block, "content:encoded")
+                ?: extractTagText(block, "description")
+                ?: extractTagText(block, "itunes:summary")
+                ?: extractTagText(block, "summary")
+
             val epDescription = (extractTagText(block, "itunes:summary")
                 ?: extractTagText(block, "description")
                 ?: extractTagText(block, "summary")
                 ?: extractTagText(block, "content:encoded"))
                 ?.let(::stripHtml)
                 ?.takeIf { it.isNotBlank() }
+
+            val chaptersUrl = extractPodcastChaptersUrl(block)
+            val podloveChapters = PodcastChapterParser.parsePodloveChapters(block)
+            val descriptionChapters = if (podloveChapters.isEmpty() && chaptersUrl == null) {
+                PodcastChapterParser.parseDescriptionTimestamps(
+                    rawDescriptionSource?.let(::stripHtmlPreservingLines)
+                )
+            } else {
+                emptyList()
+            }
+            val inlineChapters = if (podloveChapters.isNotEmpty()) podloveChapters else descriptionChapters
+            val inlineFromDescription = podloveChapters.isEmpty() && descriptionChapters.isNotEmpty()
 
             val container = inferAudioContainer(audioUrl, enclosure.second)
 
@@ -106,7 +128,10 @@ object PodcastFeedParser {
                     container = container,
                     durationMs = durationMs,
                     publishedAtMs = publishedAtMs,
-                    description = epDescription
+                    description = epDescription,
+                    chaptersUrl = chaptersUrl,
+                    inlineChapters = inlineChapters,
+                    inlineChaptersFromDescription = inlineFromDescription
                 )
             )
         }
@@ -276,20 +301,20 @@ object PodcastFeedParser {
     }
 
     private fun extractAudioEnclosure(itemXml: String): Pair<String, String?>? {
+        val candidates = mutableListOf<Pair<String, String?>>()
+
         // 1. Standard RSS <enclosure url="..." type="..."/>
-        val enclosureTag = findFirstStartTag(itemXml, "enclosure")
-        if (enclosureTag != null) {
-            val url = parseAttributeFromTag(enclosureTag, "url")
-            val type = parseAttributeFromTag(enclosureTag, "type")
-            if (!url.isNullOrBlank()) return unescapeXml(url) to type
+        for (attrs in findAllStartTags(itemXml, "enclosure")) {
+            val url = parseAttributeFromTag(attrs, "url")
+            val type = parseAttributeFromTag(attrs, "type")
+            if (!url.isNullOrBlank()) candidates.add(unescapeXml(url) to type)
         }
 
         // 2. Media RSS <media:content url="..." type="..."/>
-        val mediaTag = findFirstStartTag(itemXml, "media:content")
-        if (mediaTag != null) {
-            val url = parseAttributeFromTag(mediaTag, "url")
-            val type = parseAttributeFromTag(mediaTag, "type")
-            if (!url.isNullOrBlank()) return unescapeXml(url) to type
+        for (attrs in findAllStartTags(itemXml, "media:content")) {
+            val url = parseAttributeFromTag(attrs, "url")
+            val type = parseAttributeFromTag(attrs, "type")
+            if (!url.isNullOrBlank()) candidates.add(unescapeXml(url) to type)
         }
 
         // 3. Atom <link rel="enclosure" href="..." type="..."/>
@@ -300,10 +325,33 @@ object PodcastFeedParser {
             if (rel.equals("enclosure", ignoreCase = true)) {
                 val href = parseAttributeFromTag(attrs, "href")
                 val type = parseAttributeFromTag(attrs, "type")
-                if (!href.isNullOrBlank()) return unescapeXml(href) to type
+                if (!href.isNullOrBlank()) candidates.add(unescapeXml(href) to type)
             }
         }
-        return null
+
+        if (candidates.isEmpty()) return null
+        // Prefer explicit audio/* or video/* playable media enclosures over images/text thumbnails
+        return candidates.firstOrNull { isPlayableMediaCandidate(it.first, it.second) }
+            ?: candidates.firstOrNull { candidate ->
+                val lower = candidate.second?.trim()?.lowercase().orEmpty()
+                !lower.startsWith("image/") && !lower.startsWith("text/")
+            }
+            ?: candidates.first()
+    }
+
+    private fun isPlayableMediaCandidate(url: String, mimeType: String?): Boolean {
+        val mime = mimeType?.trim()?.lowercase().orEmpty()
+        if (mime.startsWith("audio/") || mime.startsWith("video/")) return true
+        if (mime.startsWith("image/") || mime.startsWith("text/")) return false
+        val cleanPath = url.substringBefore('?').substringBefore('#')
+        val urlExt = cleanPath.substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
+        return urlExt in AUDIO_EXTENSIONS || urlExt in VIDEO_EXTENSIONS
+    }
+
+    private fun findAllStartTags(xml: String, tagName: String): List<String> {
+        val escaped = Regex.escape(tagName)
+        val regex = Regex("<$escaped\\s+([^>]+?)/?>", RegexOption.IGNORE_CASE)
+        return regex.findAll(xml).map { it.groupValues[1] }.toList()
     }
 
     private fun findFirstStartTag(xml: String, tagName: String): String? {
@@ -369,19 +417,54 @@ object PodcastFeedParser {
         return out
     }
 
+    private fun extractPodcastChaptersUrl(itemXml: String): String? {
+        for (attrs in findAllStartTags(itemXml, "podcast:chapters")) {
+            val url = parseAttributeFromTag(attrs, "url")?.trim()?.takeIf { it.isNotBlank() } ?: continue
+            val type = parseAttributeFromTag(attrs, "type")?.trim()?.lowercase().orEmpty()
+            if (type.isBlank() || type.contains("json")) {
+                return unescapeXml(url)
+            }
+        }
+        return null
+    }
+
+    private fun stripHtmlPreservingLines(input: String): String {
+        val withNewlines = input
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("</(?:p|div|li|tr|h[1-6])>", RegexOption.IGNORE_CASE), "\n")
+        val noTags = HTML_TAG_REGEX.replace(withNewlines, " ")
+        return unescapeXml(noTags)
+            .lines()
+            .joinToString("\n") { line -> WHITESPACE_REGEX.replace(line, " ").trim() }
+            .trim()
+    }
+
     private fun stripHtml(input: String): String {
         val noTags = HTML_TAG_REGEX.replace(input, " ")
         return WHITESPACE_REGEX.replace(unescapeXml(noTags), " ").trim()
     }
 
+    private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "wav", "flac")
+    private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp", "3g2", "ts", "avi")
+
     internal fun inferAudioContainer(audioUrl: String, mimeType: String?): String {
         val cleanPath = audioUrl.substringBefore('?').substringBefore('#')
         val urlExt = cleanPath.substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
-        if (urlExt in setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "wav", "flac")) {
+        if (urlExt in AUDIO_EXTENSIONS || urlExt in VIDEO_EXTENSIONS) {
             return urlExt
         }
         val mime = mimeType?.lowercase().orEmpty()
         return when {
+            mime.startsWith("video/") -> when {
+                mime.contains("m4v") -> "m4v"
+                mime.contains("quicktime") || mime.contains("mov") -> "mov"
+                mime.contains("webm") -> "webm"
+                mime.contains("matroska") || mime.contains("mkv") -> "mkv"
+                mime.contains("3gpp2") -> "3g2"
+                mime.contains("3gp") -> "3gp"
+                mime.contains("avi") -> "avi"
+                else -> "mp4"
+            }
             mime.contains("mpeg") || mime.contains("mp3") -> "mp3"
             mime.contains("mp4") || mime.contains("m4a") -> "m4a"
             mime.contains("aac") -> "aac"

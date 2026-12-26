@@ -23,10 +23,14 @@ import coil3.disk.DiskCache
 import coil3.request.crossfade
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
 import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
+import com.chrisclark.plexbook.domain.model.PlayerVisualMode
 import com.chrisclark.plexbook.domain.model.SavedAppRoute
+import com.chrisclark.plexbook.platform.FullscreenOrientation
+import com.chrisclark.plexbook.platform.PlatformFullscreenVideoEffect
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
 import com.chrisclark.plexbook.ui.library.LibraryScreen
 import com.chrisclark.plexbook.ui.library.LibraryViewModel
+import com.chrisclark.plexbook.ui.player.FullscreenVideoPlayerOverlay
 import com.chrisclark.plexbook.ui.player.PlayerScreen
 import com.chrisclark.plexbook.ui.player.PlayerViewModel
 import com.chrisclark.plexbook.ui.settings.PreferencesScreen
@@ -71,6 +75,24 @@ fun PlexBookApp(
     var activeRoute by rememberSaveable { mutableStateOf(PlexBookRoute.LIBRARY) }
     var startupRestored by rememberSaveable { mutableStateOf(false) }
     var isCheckingStartupRestore by remember { mutableStateOf(!startupRestored) }
+    var isVideoFullscreen by rememberSaveable { mutableStateOf(false) }
+    var fullscreenOrientation by remember { mutableStateOf(FullscreenOrientation.SENSOR) }
+
+    val showFullscreenVideo = isVideoFullscreen &&
+        activeRoute == PlexBookRoute.PLAYER &&
+        playerState.effectiveVisualMode == PlayerVisualMode.VIDEO
+
+    LaunchedEffect(activeRoute, playerState.effectiveVisualMode) {
+        if (isVideoFullscreen && (activeRoute != PlexBookRoute.PLAYER || playerState.effectiveVisualMode != PlayerVisualMode.VIDEO)) {
+            isVideoFullscreen = false
+            fullscreenOrientation = FullscreenOrientation.SENSOR
+        }
+    }
+
+    PlatformFullscreenVideoEffect(
+        isFullscreen = showFullscreenVideo,
+        orientation = fullscreenOrientation
+    )
 
     LaunchedEffect(Unit) {
         if (!startupRestored) {
@@ -93,12 +115,17 @@ fun PlexBookApp(
     }
 
     backHandler(
-        activeRoute != PlexBookRoute.LIBRARY ||
+        showFullscreenVideo ||
+            activeRoute != PlexBookRoute.LIBRARY ||
             libraryState.selectedArtistName != null ||
             libraryState.selectedPodcast != null ||
             libraryState.showPodcastNowPlaying
     ) {
         when {
+            showFullscreenVideo -> {
+                isVideoFullscreen = false
+                fullscreenOrientation = FullscreenOrientation.SENSOR
+            }
             activeRoute != PlexBookRoute.LIBRARY -> activeRoute = PlexBookRoute.LIBRARY
             libraryState.showPodcastNowPlaying -> libraryViewModel.closePodcastNowPlaying()
             libraryState.selectedPodcast != null && libraryState.isPodcastSelectionMode ->
@@ -139,6 +166,7 @@ fun PlexBookApp(
             onThemeChanged(effectiveDark)
         }
 
+        Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
         ) { innerPadding ->
@@ -251,7 +279,7 @@ fun PlexBookApp(
                                     } else if (activeBook?.isPodcastItem == true) {
                                         libraryViewModel.updateContentFilter(LibraryContentFilter.PODCASTS)
                                         libraryViewModel.selectPodcast(activeBook.id)
-                                    } else if (playerState.hasBothModes) {
+                                    } else if (playerState.hasMultipleModes) {
                                         val isMusic = activeBook?.isMusicOrPlaylist == true
                                         libraryViewModel.updateContentFilter(
                                             if (isMusic) LibraryContentFilter.MUSIC else LibraryContentFilter.AUDIOBOOKS
@@ -299,6 +327,24 @@ fun PlexBookApp(
                                         libraryViewModel.updateContentFilter(LibraryContentFilter.MUSIC)
                                         activeRoute = PlexBookRoute.LIBRARY
                                     }
+                                },
+                                onSwitchToPodcasts = {
+                                    val target = playerState.lastPodcast
+                                    if (target != null) {
+                                        playerViewModel.openBook(
+                                            bookId = target.id,
+                                            autoPlay = playerState.playbackState.isPlaying
+                                        )
+                                    } else {
+                                        libraryViewModel.updateContentFilter(LibraryContentFilter.PODCASTS)
+                                        activeRoute = PlexBookRoute.LIBRARY
+                                    }
+                                },
+                                onSelectVisualMode = playerViewModel::selectVisualMode,
+                                isFullscreenVideoActive = showFullscreenVideo,
+                                onEnterFullscreenVideo = {
+                                    fullscreenOrientation = FullscreenOrientation.SENSOR
+                                    isVideoFullscreen = true
                                 }
                             )
                         }
@@ -340,6 +386,37 @@ fun PlexBookApp(
                 }
                 }
             }
+        }
+
+        if (showFullscreenVideo) {
+            FullscreenVideoPlayerOverlay(
+                uiState = playerState,
+                onTogglePlayPause = playerViewModel::togglePlayPause,
+                onRewind30 = playerViewModel::rewind30Seconds,
+                onForward30 = playerViewModel::forward30Seconds,
+                onPrevChapter = playerViewModel::previousChapter,
+                onNextChapter = playerViewModel::nextChapter,
+                onSeekFraction = playerViewModel::seekToFraction,
+                onToggleTimeDisplayMode = playerViewModel::toggleTimeDisplayMode,
+                onToggleRotation = {
+                    val currentlyLandscape = layoutInfo.widthDp > layoutInfo.heightDp
+                    fullscreenOrientation = if (currentlyLandscape) {
+                        FullscreenOrientation.PORTRAIT
+                    } else {
+                        FullscreenOrientation.LANDSCAPE
+                    }
+                },
+                onSelectVisualMode = { mode ->
+                    isVideoFullscreen = false
+                    fullscreenOrientation = FullscreenOrientation.SENSOR
+                    playerViewModel.selectVisualMode(mode)
+                },
+                onExitFullscreen = {
+                    isVideoFullscreen = false
+                    fullscreenOrientation = FullscreenOrientation.SENSOR
+                }
+            )
+        }
         }
     }
 }
