@@ -27,6 +27,6 @@ actual fun platformModule(): Module = module {
     single<ExternalBrowserLauncher> { AndroidExternalBrowserLauncher(androidContext()) }
     single<LocalFileByteReader> { AndroidLocalFileByteReader(androidContext()) }
     single<LocalFileImporter> { AndroidLocalFileImporter(androidContext(), get(), get(), get(), get()) }
-    single<DownloadController> { AndroidDownloadController(androidContext(), get(), get()) }
+    single<DownloadController> { AndroidDownloadController(androidContext(), get(), get(), get(), get()) }
     single<AudioPlayerController> { AndroidAudioPlayerController(androidContext()) }
 }

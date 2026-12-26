@@ -31,9 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -41,6 +39,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -48,6 +47,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,8 +56,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -101,7 +99,11 @@ import com.chrisclark.plexbook.domain.model.LibraryContentFilter
 import com.chrisclark.plexbook.domain.model.MusicViewMode
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.PlexServer
+import com.chrisclark.plexbook.domain.model.ProgressScope
 import com.chrisclark.plexbook.domain.model.SourceFilter
+import com.chrisclark.plexbook.domain.model.TimeDisplayMode
+import com.chrisclark.plexbook.domain.model.resolveMusicTrackDisplayInfo
+import com.chrisclark.plexbook.domain.util.ChapterTimeCalculator
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
 import com.chrisclark.plexbook.ui.components.BookCard
 import com.chrisclark.plexbook.ui.components.OfflineBanner
@@ -137,7 +139,8 @@ fun LibraryScreen(
     onDeleteDownload: (bookId: String) -> Unit = {},
     onDownloadArtist: (ArtistGroup) -> Unit = {},
     onCancelArtistDownloads: (ArtistGroup) -> Unit = {},
-    onDeleteArtistDownloads: (ArtistGroup) -> Unit = {}
+    onDeleteArtistDownloads: (ArtistGroup) -> Unit = {},
+    onMiniPlayerNextTrack: () -> Unit = {}
 ) {
     val extendedColors = LocalPlexBookColors.current
     var showAddLocalDialog by remember { mutableStateOf(false) }
@@ -272,6 +275,13 @@ fun LibraryScreen(
             else ->
                 "${uiState.books.size} ${if (uiState.books.size == 1) "book" else "books"}"
         }
+        val searchPlaceholder = when {
+            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.MUSIC ->
+                "Search music, artists, or playlists..."
+            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.ALL ->
+                "Search audiobooks, music, or artists..."
+            else -> "Search audiobooks or authors..."
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -287,6 +297,7 @@ fun LibraryScreen(
                     PlexSearchField(
                         query = uiState.searchQuery,
                         onQueryChange = onSearchChange,
+                        placeholder = searchPlaceholder,
                         modifier = Modifier.weight(1f)
                     )
                     if (uiState.isOnline) {
@@ -309,12 +320,21 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        ContentFilterSegmentedBar(
-                            selected = uiState.contentFilter,
-                            musicViewMode = uiState.musicViewMode,
-                            onSelect = onContentFilterChange,
-                            onSelectMusicViewMode = onMusicViewModeChange
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ContentFilterSegmentedBar(
+                                selected = uiState.contentFilter,
+                                onSelect = onContentFilterChange
+                            )
+                            if (uiState.contentFilter == LibraryContentFilter.MUSIC) {
+                                MusicViewSubTabs(
+                                    selected = uiState.musicViewMode,
+                                    onSelect = onMusicViewModeChange
+                                )
+                            }
+                        }
                         Text(
                             text = countLabel,
                             style = MaterialTheme.typography.labelMedium,
@@ -326,6 +346,7 @@ fun LibraryScreen(
                 PlexSearchField(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
+                    placeholder = searchPlaceholder,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (uiState.isOnline) {
@@ -355,14 +376,18 @@ fun LibraryScreen(
                     ) {
                         ContentFilterSegmentedBar(
                             selected = uiState.contentFilter,
-                            musicViewMode = uiState.musicViewMode,
-                            onSelect = onContentFilterChange,
-                            onSelectMusicViewMode = onMusicViewModeChange
+                            onSelect = onContentFilterChange
                         )
                         Text(
                             text = countLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = extendedColors.muted
+                        )
+                    }
+                    if (uiState.contentFilter == LibraryContentFilter.MUSIC) {
+                        MusicViewSubTabs(
+                            selected = uiState.musicViewMode,
+                            onSelect = onMusicViewModeChange
                         )
                     }
                 }
@@ -614,12 +639,13 @@ fun LibraryScreen(
             }
         }
 
-        // Persistent Mini-Player when a book is loaded
+        // Persistent Mini-Player when a book or music item is loaded
         if (playbackState.book != null) {
             MiniPlayerBar(
                 playbackState = playbackState,
                 onClick = onMiniPlayerClick,
-                onTogglePlayPause = onMiniPlayerTogglePlayPause
+                onTogglePlayPause = onMiniPlayerTogglePlayPause,
+                onNextTrack = onMiniPlayerNextTrack
             )
         }
     }
@@ -840,6 +866,7 @@ fun LibraryScreen(
 private fun PlexSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
+    placeholder: String = "Search audiobooks or authors...",
     modifier: Modifier = Modifier
 ) {
     val extendedColors = LocalPlexBookColors.current
@@ -872,7 +899,7 @@ private fun PlexSearchField(
         ) {
             if (query.isEmpty()) {
                 Text(
-                    text = "Search audiobooks or authors...",
+                    text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
                     color = extendedColors.muted,
                     maxLines = 1,
@@ -952,30 +979,21 @@ private fun SourceFilterSegmentedBar(
 @Composable
 private fun ContentFilterSegmentedBar(
     selected: LibraryContentFilter,
-    musicViewMode: MusicViewMode,
-    onSelect: (LibraryContentFilter) -> Unit,
-    onSelectMusicViewMode: (MusicViewMode) -> Unit
+    onSelect: (LibraryContentFilter) -> Unit
 ) {
     val extendedColors = LocalPlexBookColors.current
-    var musicMenuExpanded by remember { mutableStateOf(false) }
 
-    val nonMusicOptions = listOf(
-        LibraryContentFilter.ALL to "All",
-        LibraryContentFilter.AUDIOBOOKS to "Audiobooks"
-    )
-    val musicModeOptions = listOf(
-        Triple(MusicViewMode.ARTISTS, "Artists", Icons.Rounded.Person),
-        Triple(MusicViewMode.ALBUMS, "Albums", Icons.Rounded.Album),
-        Triple(MusicViewMode.PLAYLISTS, "Playlists", Icons.AutoMirrored.Rounded.QueueMusic)
+    val options = listOf(
+        Triple(LibraryContentFilter.ALL, "All", null),
+        Triple(LibraryContentFilter.AUDIOBOOKS, "Books", Icons.Rounded.Headphones),
+        Triple(LibraryContentFilter.MUSIC, "Music", Icons.Rounded.LibraryMusic)
     )
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        nonMusicOptions.forEach { option ->
-            val filter = option.first
-            val label = option.second
+        options.forEach { (filter, label, icon) ->
             val isSelected = filter == selected
             Surface(
                 onClick = { onSelect(filter) },
@@ -991,9 +1009,9 @@ private fun ContentFilterSegmentedBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    if (filter == LibraryContentFilter.AUDIOBOOKS) {
+                    if (icon != null) {
                         Icon(
-                            imageVector = Icons.Rounded.Headphones,
+                            imageVector = icon,
                             contentDescription = null,
                             tint = if (isSelected) extendedColors.accentDark else extendedColors.muted,
                             modifier = Modifier.size(14.dp)
@@ -1009,104 +1027,54 @@ private fun ContentFilterSegmentedBar(
                 }
             }
         }
+    }
+}
 
-        // Music button with anchored Artists / Albums / Playlists dropdown
-        val isMusicSelected = selected == LibraryContentFilter.MUSIC
-        Box {
+@Composable
+private fun MusicViewSubTabs(
+    selected: MusicViewMode,
+    onSelect: (MusicViewMode) -> Unit
+) {
+    val extendedColors = LocalPlexBookColors.current
+    val musicModeOptions = listOf(
+        Triple(MusicViewMode.ARTISTS, "Artists", Icons.Rounded.Person),
+        Triple(MusicViewMode.ALBUMS, "Albums", Icons.Rounded.Album),
+        Triple(MusicViewMode.PLAYLISTS, "Playlists", Icons.AutoMirrored.Rounded.QueueMusic)
+    )
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        musicModeOptions.forEach { (mode, label, icon) ->
+            val isSelected = mode == selected
             Surface(
-                onClick = {
-                    if (!isMusicSelected) {
-                        onSelect(LibraryContentFilter.MUSIC)
-                    }
-                    musicMenuExpanded = true
-                },
-                shape = RoundedCornerShape(8.dp),
-                color = if (isMusicSelected) extendedColors.accentLight else extendedColors.panel,
+                onClick = { onSelect(mode) },
+                shape = RoundedCornerShape(20.dp),
+                color = if (isSelected) extendedColors.accent else extendedColors.panel,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (isMusicSelected) extendedColors.accent else extendedColors.border
+                    color = if (isSelected) extendedColors.accent else extendedColors.border
                 )
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 11.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.LibraryMusic,
+                        imageVector = icon,
                         contentDescription = null,
-                        tint = if (isMusicSelected) extendedColors.accentDark else extendedColors.muted,
+                        tint = if (isSelected) WarmLightText else extendedColors.muted,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "Music",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isMusicSelected) FontWeight.Bold else FontWeight.Medium
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         ),
-                        color = if (isMusicSelected) extendedColors.accentDark else MaterialTheme.colorScheme.onSurface
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowDropDown,
-                        contentDescription = "Select music view",
-                        tint = if (isMusicSelected) extendedColors.accentDark else extendedColors.muted,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-
-            DropdownMenu(
-                expanded = musicMenuExpanded,
-                onDismissRequest = { musicMenuExpanded = false },
-                containerColor = extendedColors.panel
-            ) {
-                musicModeOptions.forEach { option ->
-                    val mode = option.first
-                    val label = option.second
-                    val icon = option.third
-                    val isModeSelected = mode == musicViewMode
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (isModeSelected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (isModeSelected) {
-                                    extendedColors.accentDark
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = if (isModeSelected) extendedColors.accentDark else extendedColors.muted,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        trailingIcon = if (isModeSelected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Selected",
-                                    tint = extendedColors.accentDark,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        modifier = if (isModeSelected) {
-                            Modifier.background(extendedColors.accentLight)
-                        } else {
-                            Modifier
-                        },
-                        onClick = {
-                            musicMenuExpanded = false
-                            onSelectMusicViewMode(mode)
-                        }
+                        color = if (isSelected) WarmLightText else MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -1424,12 +1392,38 @@ private fun LibraryEmptyState(
 private fun MiniPlayerBar(
     playbackState: PlaybackState,
     onClick: () -> Unit,
-    onTogglePlayPause: () -> Unit
+    onTogglePlayPause: () -> Unit,
+    onNextTrack: () -> Unit = {}
 ) {
     val book = playbackState.book ?: return
     val extendedColors = LocalPlexBookColors.current
-    val totalMs = playbackState.totalBookDurationMs.coerceAtLeast(1L)
-    val progress = (playbackState.totalBookPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val isMusicMode = book.isMusicOrPlaylist
+
+    val musicInfo = if (isMusicMode) {
+        resolveMusicTrackDisplayInfo(
+            book = book,
+            track = playbackState.currentTrack,
+            chapter = playbackState.currentChapter,
+            trackIndex = playbackState.currentTrackIndex,
+            totalTracks = playbackState.tracks.size.coerceAtLeast(playbackState.chapters.size)
+        )
+    } else {
+        null
+    }
+
+    val progress = if (isMusicMode) {
+        ChapterTimeCalculator.computeScrubberDisplay(
+            state = playbackState,
+            scope = ProgressScope.CURRENT_CHAPTER,
+            timeDisplayMode = TimeDisplayMode.TOTAL
+        ).fraction
+    } else {
+        val totalMs = playbackState.totalBookDurationMs.coerceAtLeast(1L)
+        (playbackState.totalBookPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    val primaryTitle = musicInfo?.songTitle ?: book.title
+    val secondaryText = musicInfo?.subtitle ?: (playbackState.currentChapter?.title ?: book.author)
 
     Surface(
         color = extendedColors.panel,
@@ -1463,13 +1457,13 @@ private fun MiniPlayerBar(
                     if (art != null) {
                         AsyncImage(
                             model = art,
-                            contentDescription = book.title,
+                            contentDescription = primaryTitle,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.Headphones,
+                            imageVector = if (isMusicMode) Icons.Rounded.MusicNote else Icons.Rounded.Headphones,
                             contentDescription = null,
                             tint = extendedColors.muted
                         )
@@ -1480,7 +1474,7 @@ private fun MiniPlayerBar(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = book.title,
+                        text = primaryTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1488,9 +1482,9 @@ private fun MiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = playbackState.currentChapter?.title ?: book.author,
+                        text = secondaryText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = extendedColors.muted,
+                        color = if (isMusicMode) extendedColors.accentDark else extendedColors.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1512,6 +1506,21 @@ private fun MiniPlayerBar(
                         contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
                         modifier = Modifier.size(22.dp)
                     )
+                }
+
+                if (isMusicMode) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    IconButton(
+                        onClick = onNextTrack,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next song",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }

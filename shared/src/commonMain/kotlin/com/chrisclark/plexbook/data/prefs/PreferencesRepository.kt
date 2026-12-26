@@ -5,10 +5,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.chrisclark.plexbook.domain.model.AppPreferences
+import com.chrisclark.plexbook.domain.model.DEFAULT_SIMULTANEOUS_DOWNLOADS
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.MAX_SIMULTANEOUS_DOWNLOADS
+import com.chrisclark.plexbook.domain.model.MIN_SIMULTANEOUS_DOWNLOADS
 import com.chrisclark.plexbook.domain.model.MusicViewMode
 import com.chrisclark.plexbook.domain.model.ProgressScope
 import com.chrisclark.plexbook.domain.model.SourceFilter
@@ -39,6 +43,10 @@ class PreferencesRepository(
         val PLEX_SERVER_URL = stringPreferencesKey("plex_server_url")
         val SELECTED_LIBRARY_KEYS = stringSetPreferencesKey("selected_library_keys")
         val LAST_PLAYED_BOOK_ID = stringPreferencesKey("last_played_book_id")
+        val LAST_PLAYED_AUDIOBOOK_ID = stringPreferencesKey("last_played_audiobook_id")
+        val LAST_PLAYED_MUSIC_ID = stringPreferencesKey("last_played_music_id")
+        val MAX_SIMULTANEOUS_DOWNLOADS_KEY = intPreferencesKey("max_simultaneous_downloads")
+        val BACKGROUND_DOWNLOADS_ENABLED = booleanPreferencesKey("background_downloads_enabled")
     }
 
     val preferences: Flow<AppPreferences> = dataStore.data.map { prefs ->
@@ -62,7 +70,13 @@ class PreferencesRepository(
             plexServerName = prefs[Keys.PLEX_SERVER_NAME],
             plexServerUrl = prefs[Keys.PLEX_SERVER_URL],
             selectedLibraryKeys = prefs[Keys.SELECTED_LIBRARY_KEYS] ?: emptySet(),
-            lastPlayedBookId = prefs[Keys.LAST_PLAYED_BOOK_ID]
+            lastPlayedBookId = prefs[Keys.LAST_PLAYED_BOOK_ID],
+            lastPlayedAudiobookId = prefs[Keys.LAST_PLAYED_AUDIOBOOK_ID],
+            lastPlayedMusicId = prefs[Keys.LAST_PLAYED_MUSIC_ID],
+            maxSimultaneousDownloads = (prefs[Keys.MAX_SIMULTANEOUS_DOWNLOADS_KEY]
+                ?: DEFAULT_SIMULTANEOUS_DOWNLOADS)
+                .coerceIn(MIN_SIMULTANEOUS_DOWNLOADS, MAX_SIMULTANEOUS_DOWNLOADS),
+            backgroundDownloadsEnabled = prefs[Keys.BACKGROUND_DOWNLOADS_ENABLED] ?: true
         )
     }
 
@@ -142,6 +156,35 @@ class PreferencesRepository(
                 prefs[Keys.LAST_PLAYED_BOOK_ID] = bookId
             }
         }
+    }
+
+    suspend fun setLastPlayedAudiobookId(bookId: String?) {
+        dataStore.edit { prefs ->
+            if (bookId.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_PLAYED_AUDIOBOOK_ID)
+            } else {
+                prefs[Keys.LAST_PLAYED_AUDIOBOOK_ID] = bookId
+            }
+        }
+    }
+
+    suspend fun setLastPlayedMusicId(bookId: String?) {
+        dataStore.edit { prefs ->
+            if (bookId.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_PLAYED_MUSIC_ID)
+            } else {
+                prefs[Keys.LAST_PLAYED_MUSIC_ID] = bookId
+            }
+        }
+    }
+
+    suspend fun setMaxSimultaneousDownloads(count: Int) {
+        val clamped = count.coerceIn(MIN_SIMULTANEOUS_DOWNLOADS, MAX_SIMULTANEOUS_DOWNLOADS)
+        dataStore.edit { it[Keys.MAX_SIMULTANEOUS_DOWNLOADS_KEY] = clamped }
+    }
+
+    suspend fun setBackgroundDownloadsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.BACKGROUND_DOWNLOADS_ENABLED] = enabled }
     }
 
     private fun generateRandomId(): String {

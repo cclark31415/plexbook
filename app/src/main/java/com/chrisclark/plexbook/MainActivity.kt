@@ -1,6 +1,9 @@
 package com.chrisclark.plexbook
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,20 +22,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.lifecycleScope
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import com.chrisclark.plexbook.domain.util.DownloadCoordinator
 import com.chrisclark.plexbook.platform.AudioPlayerController
 import com.chrisclark.plexbook.ui.PlexBookApp
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
 import com.chrisclark.plexbook.ui.adaptive.FoldPosture
 import com.chrisclark.plexbook.ui.library.LibraryViewModel
+import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import org.koin.compose.viewmodel.koinViewModel
 
 class MainActivity : ComponentActivity() {
 
     private val audioPlayerController: AudioPlayerController by inject()
+    private val downloadCoordinator: DownloadCoordinator by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -58,6 +66,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { _ -> }
+
+            fun requestNotificationPermissionIfNeeded() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                if (downloadCoordinator.isBackgroundDownloadsEnabled) {
+                    requestNotificationPermissionIfNeeded()
+                }
+            }
+
             FoldableLayoutHost { layoutInfo ->
                 PlexBookApp(
                     layoutInfo = layoutInfo,
@@ -71,6 +101,7 @@ class MainActivity : ComponentActivity() {
                         }
                         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                     },
+                    onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() },
                     backHandler = { enabled, onBack ->
                         BackHandler(enabled = enabled, onBack = onBack)
                     }
@@ -126,8 +157,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch {
+            downloadCoordinator.setAppInForeground(true)
+        }
+    }
+
     override fun onPause() {
         audioPlayerController.persistCurrentPositionNow()
         super.onPause()
+    }
+
+    override fun onStop() {
+        lifecycleScope.launch {
+            downloadCoordinator.setAppInForeground(false)
+        }
+        super.onStop()
     }
 }

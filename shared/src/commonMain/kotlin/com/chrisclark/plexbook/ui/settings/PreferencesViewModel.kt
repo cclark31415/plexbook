@@ -75,6 +75,14 @@ class PreferencesViewModel(
         viewModelScope.launch { preferencesRepository.setTimeDisplayMode(mode) }
     }
 
+    fun setMaxSimultaneousDownloads(count: Int) {
+        viewModelScope.launch { preferencesRepository.setMaxSimultaneousDownloads(count) }
+    }
+
+    fun setBackgroundDownloadsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setBackgroundDownloadsEnabled(enabled) }
+    }
+
     fun disconnectPlex() {
         viewModelScope.launch {
             libraryRepository.disconnectPlex()
@@ -89,7 +97,7 @@ class PreferencesViewModel(
         browserLauncher.openUrl(url)
     }
 
-    fun checkForUpdates(currentVersion: String = "2.2.1") {
+    fun checkForUpdates(currentVersion: String = "2.3.0") {
         if (!networkMonitor.isOnline.value) {
             _updateStatusMessage.value = "Offline — update check skipped"
             return

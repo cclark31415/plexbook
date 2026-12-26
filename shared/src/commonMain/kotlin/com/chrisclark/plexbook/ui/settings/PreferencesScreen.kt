@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chrisclark.plexbook.domain.model.ProgressScope
+import com.chrisclark.plexbook.domain.model.SIMULTANEOUS_DOWNLOAD_OPTIONS
 import com.chrisclark.plexbook.domain.model.ThemeMode
 import com.chrisclark.plexbook.domain.model.TimeDisplayMode
 import com.chrisclark.plexbook.ui.components.OfflineBanner
@@ -62,7 +63,9 @@ fun PreferencesScreen(
     onOpenGitHubIssues: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSetMaxSimultaneousDownloads: (Int) -> Unit = {},
+    onSetBackgroundDownloadsEnabled: (Boolean) -> Unit = {}
 ) {
     val extendedColors = LocalPlexBookColors.current
     val prefs = uiState.preferences
@@ -224,6 +227,70 @@ fun PreferencesScreen(
                     }
                 }
 
+                // Downloads section (concurrent & background downloads)
+                PrefsSectionCard(title = "DOWNLOADS") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Allow background downloads",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Continue downloading playlists, albums, and audiobooks when the app is in the background or the screen is off",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extendedColors.muted
+                            )
+                        }
+                        Switch(
+                            checked = prefs.backgroundDownloadsEnabled,
+                            onCheckedChange = onSetBackgroundDownloadsEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = WarmLightText,
+                                checkedTrackColor = extendedColors.accent,
+                                uncheckedBorderColor = extendedColors.border
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    HorizontalDivider(thickness = 1.dp, color = extendedColors.border.copy(alpha = 0.6f))
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Text(
+                        text = "Simultaneous downloads",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (prefs.maxSimultaneousDownloads == 1) {
+                            "Download 1 track or item at a time"
+                        } else {
+                            "Download up to ${prefs.maxSimultaneousDownloads} tracks, playlists, or audiobooks at the same time"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = extendedColors.muted
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SIMULTANEOUS_DOWNLOAD_OPTIONS.forEach { count ->
+                            PlexOptionChip(
+                                label = if (count == 1) "1" else "$count",
+                                selected = prefs.maxSimultaneousDownloads == count,
+                                onClick = { onSetMaxSimultaneousDownloads(count) }
+                            )
+                        }
+                    }
+                }
+
                 // Plex Connection section
                 PrefsSectionCard(title = "PLEX CONNECTION") {
                     if (prefs.isPlexConnected) {
@@ -354,7 +421,7 @@ fun PreferencesScreen(
                 // About PlexBook & Features (matching `#prefsModal` About & Features)
                 PrefsSectionCard(title = "ABOUT PLEXBOOK") {
                     Text(
-                        text = "PlexBook v2.2.1 — Audiobook Player",
+                        text = "PlexBook v2.3.0 — Audiobook & Music Player",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface

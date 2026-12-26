@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -38,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,9 +53,9 @@ import com.chrisclark.plexbook.domain.util.TimeFormatter
 import com.chrisclark.plexbook.ui.theme.LocalPlexBookColors
 
 /**
- * Custom Chapter / Track Selection Modal Window matching plexbook_capacitor `#chapterModal`:
+ * Custom Chapter / Track Queue Modal Window:
  * centered modal overlay with gold header, prominent top-right X close button,
- * bordered rows highlighting the active chapter/track in `--accent-light` + `--accent`,
+ * bordered rows highlighting the active chapter/song in `--accent-light` + `--accent`,
  * and per-track download buttons for multi-track Plex albums and playlists.
  */
 @Composable
@@ -66,6 +68,7 @@ fun ChapterSelectionSheet(
     tracks: List<Track> = emptyList(),
     trackDownloads: Map<String, DownloadProgress> = emptyMap(),
     allowTrackDownload: Boolean = false,
+    isMusicQueue: Boolean = false,
     isOnline: Boolean = true,
     onDownloadTrack: ((String) -> Unit)? = null,
     onCancelTrackDownload: ((String) -> Unit)? = null,
@@ -89,7 +92,7 @@ fun ChapterSelectionSheet(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 520.dp),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             color = extendedColors.panel,
             border = BorderStroke(1.dp, extendedColors.border),
             shadowElevation = 16.dp
@@ -99,20 +102,29 @@ fun ChapterSelectionSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 18.dp)
             ) {
-                // `.chapter-modal-header`
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = extendedColors.accent
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = extendedColors.accent
+                        )
+                        if (isMusicQueue && chapters.isNotEmpty()) {
+                            Text(
+                                text = "${chapters.size} ${if (chapters.size == 1) "song" else "songs"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extendedColors.muted
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.size(36.dp)
@@ -137,7 +149,7 @@ fun ChapterSelectionSheet(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (allowTrackDownload) {
+                            text = if (isMusicQueue || allowTrackDownload) {
                                 "No tracks found."
                             } else {
                                 "No chapters found for this audiobook."
@@ -151,7 +163,7 @@ fun ChapterSelectionSheet(
                         state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 420.dp),
+                            .heightIn(max = 440.dp),
                         contentPadding = PaddingValues(vertical = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -167,7 +179,7 @@ fun ChapterSelectionSheet(
                             } else {
                                 extendedColors.border
                             }
-                            val matchedTrack = if (allowTrackDownload) {
+                            val matchedTrack = if (allowTrackDownload || isMusicQueue) {
                                 tracksByIndex[chapter.trackIndex]
                             } else {
                                 null
@@ -177,31 +189,84 @@ fun ChapterSelectionSheet(
                                 (trackDl.status == DownloadStatus.DOWNLOADING || trackDl.status == DownloadStatus.QUEUED)
                             val isTrackDownloaded = matchedTrack != null && !matchedTrack.localUri.isNullOrBlank()
 
+                            // Parse optional "Song — Artist" format used for playlist entries
+                            val separator = " \u2014 "
+                            val hasArtistSplit = isMusicQueue && chapter.title.contains(separator)
+                            val displayTitle = if (hasArtistSplit) {
+                                chapter.title.substringBeforeLast(separator).trim().ifBlank { chapter.title }
+                            } else {
+                                chapter.title
+                            }
+                            val displayArtist = if (hasArtistSplit) {
+                                chapter.title.substringAfterLast(separator).trim().takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(rowBg)
-                                    .border(1.dp, rowBorder, RoundedCornerShape(8.dp))
+                                    .border(1.dp, rowBorder, RoundedCornerShape(10.dp))
                                     .clickable {
                                         onSelectChapter(index)
                                         onDismiss()
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = chapter.title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                if (isMusicQueue) {
+                                    Box(
+                                        modifier = Modifier.width(26.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isActive) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.GraphicEq,
+                                                contentDescription = "Now playing",
+                                                tint = extendedColors.accentDark,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "${index + 1}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = extendedColors.muted,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = displayTitle,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = if (isActive && isMusicQueue) {
+                                            extendedColors.accentDark
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (displayArtist != null) {
+                                        Text(
+                                            text = displayArtist,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = extendedColors.muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
                                 Spacer(modifier = Modifier.width(10.dp))
-                                val timeDisplayMs = if (allowTrackDownload && matchedTrack != null && chapter.startOffsetMs == 0L && matchedTrack.durationMs > 0L) {
+                                val timeDisplayMs = if ((allowTrackDownload || isMusicQueue) && matchedTrack != null && chapter.startOffsetMs == 0L && matchedTrack.durationMs > 0L) {
                                     matchedTrack.durationMs
                                 } else {
                                     chapter.startOffsetMs
@@ -212,7 +277,7 @@ fun ChapterSelectionSheet(
                                     color = extendedColors.muted
                                 )
 
-                                if (matchedTrack != null) {
+                                if (allowTrackDownload && matchedTrack != null) {
                                     Spacer(modifier = Modifier.width(6.dp))
                                     when {
                                         isTrackDownloading -> {

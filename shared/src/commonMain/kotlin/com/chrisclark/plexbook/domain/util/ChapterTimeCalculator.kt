@@ -69,20 +69,36 @@ object ChapterTimeCalculator {
         return startMs to trackDur.coerceAtLeast(startMs)
     }
 
+    fun effectiveProgressScope(
+        state: PlaybackState,
+        preferredScope: ProgressScope
+    ): ProgressScope {
+        return if (state.book?.isMusicOrPlaylist == true) {
+            ProgressScope.CURRENT_CHAPTER
+        } else {
+            preferredScope
+        }
+    }
+
     fun computeScrubberDisplay(
         state: PlaybackState,
         scope: ProgressScope,
         timeDisplayMode: TimeDisplayMode
     ): ScrubberDisplayState {
-        val effectiveScope = if (scope == ProgressScope.CURRENT_CHAPTER && state.chapters.isEmpty()) {
-            // When there are no chapters, "Current Chapter" falls back to current track if multi-track, else total book.
-            ProgressScope.CURRENT_CHAPTER
-        } else {
-            scope
-        }
+        val isMusicTrack = state.book?.isMusicOrPlaylist == true
+        val effectiveScope = effectiveProgressScope(state, scope)
 
-        val (elapsedMs, totalMs) = when (effectiveScope) {
-            ProgressScope.CURRENT_CHAPTER -> {
+        val (elapsedMs, totalMs) = when {
+            isMusicTrack -> {
+                val duration = state.currentTrackDurationMs
+                    .takeIf { it > 0L }
+                    ?: state.currentTrack?.durationMs?.coerceAtLeast(0L)
+                    ?: 0L
+                val elapsed = state.currentPositionMs.coerceIn(0L, duration.coerceAtLeast(0L))
+                elapsed to duration
+            }
+
+            effectiveScope == ProgressScope.CURRENT_CHAPTER -> {
                 if (state.chapters.isNotEmpty() && state.currentChapterIndex in state.chapters.indices) {
                     val (startMs, endMs) = chapterBoundsMs(
                         chapters = state.chapters,
@@ -103,7 +119,7 @@ object ChapterTimeCalculator {
                 }
             }
 
-            ProgressScope.TOTAL_BOOK -> {
+            else -> {
                 val total = state.totalBookDurationMs.coerceAtLeast(0L)
                 val elapsed = state.totalBookPositionMs.coerceIn(0L, total.coerceAtLeast(0L))
                 elapsed to total
@@ -139,6 +155,16 @@ object ChapterTimeCalculator {
         fraction: Float
     ): SeekTarget {
         val clamped = fraction.coerceIn(0f, 1f)
+        if (state.book?.isMusicOrPlaylist == true) {
+            val dur = state.currentTrackDurationMs
+                .takeIf { it > 0L }
+                ?: state.currentTrack?.durationMs
+                ?: 0L
+            return SeekTarget(
+                trackIndex = state.currentTrackIndex,
+                positionMs = (dur * clamped).toLong().coerceAtLeast(0L)
+            )
+        }
         return when (scope) {
             ProgressScope.CURRENT_CHAPTER -> {
                 if (state.chapters.isNotEmpty() && state.currentChapterIndex in state.chapters.indices) {

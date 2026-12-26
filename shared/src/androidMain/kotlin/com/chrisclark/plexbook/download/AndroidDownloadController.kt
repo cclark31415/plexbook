@@ -5,13 +5,16 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.chrisclark.plexbook.data.local.BookDao
 import com.chrisclark.plexbook.data.local.TrackDao
+import com.chrisclark.plexbook.data.prefs.PreferencesRepository
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.DownloadStatus
+import com.chrisclark.plexbook.domain.util.DownloadCoordinator
 import com.chrisclark.plexbook.platform.DownloadController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +29,9 @@ import java.io.File
 class AndroidDownloadController(
     private val context: Context,
     private val bookDao: BookDao,
-    private val trackDao: TrackDao
+    private val trackDao: TrackDao,
+    private val preferencesRepository: PreferencesRepository,
+    private val downloadCoordinator: DownloadCoordinator
 ) : DownloadController {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -39,6 +44,16 @@ class AndroidDownloadController(
     override val trackDownloads: StateFlow<Map<String, DownloadProgress>> = _trackDownloads.asStateFlow()
 
     init {
+        // Keep the global DownloadCoordinator continuously synchronized with user settings
+        scope.launch {
+            preferencesRepository.preferences.collect { prefs ->
+                downloadCoordinator.updateSettings(
+                    maxSimultaneousDownloads = prefs.maxSimultaneousDownloads,
+                    backgroundDownloadsEnabled = prefs.backgroundDownloadsEnabled
+                )
+            }
+        }
+
         scope.launch {
             workManager.getWorkInfosByTagFlow(DownloadWorker.WORK_TAG).collect { infos ->
                 val bookMap = mutableMapOf<String, DownloadProgress>()
@@ -95,17 +110,19 @@ class AndroidDownloadController(
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-        val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+        val requestBuilder = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setConstraints(constraints)
             .setInputData(workDataOf(DownloadWorker.KEY_BOOK_ID to bookId))
             .addTag(DownloadWorker.WORK_TAG)
             .addTag("book:$bookId")
-            .build()
+        if (downloadCoordinator.isBackgroundDownloadsEnabled) {
+            requestBuilder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        }
 
         workManager.enqueueUniqueWork(
             uniqueWorkName(bookId),
             ExistingWorkPolicy.KEEP,
-            request
+            requestBuilder.build()
         )
     }
 
@@ -113,7 +130,7 @@ class AndroidDownloadController(
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-        val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+        val requestBuilder = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setConstraints(constraints)
             .setInputData(
                 workDataOf(
@@ -123,12 +140,14 @@ class AndroidDownloadController(
             )
             .addTag(DownloadWorker.WORK_TAG)
             .addTag("track:$trackId")
-            .build()
+        if (downloadCoordinator.isBackgroundDownloadsEnabled) {
+            requestBuilder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        }
 
         workManager.enqueueUniqueWork(
             uniqueTrackWorkName(trackId),
             ExistingWorkPolicy.KEEP,
-            request
+            requestBuilder.build()
         )
     }
 

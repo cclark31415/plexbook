@@ -34,6 +34,7 @@ import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.Track
+import com.chrisclark.plexbook.domain.model.resolveMusicTrackDisplayInfo
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
 import com.chrisclark.plexbook.domain.repository.PlaybackRepository
 import com.chrisclark.plexbook.domain.util.ChapterTimeCalculator
@@ -398,7 +399,9 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
             val speed = playbackParameters.speed
             SpectrumDataBus.setPlaybackSpeed(speed)
             PlaybackStateHolder.update { it.copy(playbackSpeed = speed) }
-            serviceScope.launch { preferencesRepository.setPlaybackSpeed(speed) }
+            if (isCurrentBookAudiobook()) {
+                serviceScope.launch { preferencesRepository.setPlaybackSpeed(speed) }
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -463,29 +466,50 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     }
 
     /**
-     * Projects live chapter metadata to the active MediaSession so Android Auto,
-     * lock screen, and notification cards show "Book Title • Chapter Name".
+     * Projects live track/chapter metadata to the active MediaSession so Android Auto,
+     * lock screen, and notification cards show the song title + artist/album for music,
+     * or "Book Title • Chapter Name" for audiobooks.
      */
     private fun projectChapterMetadataToMediaSession(book: Book, trackIndex: Int, chapterIndex: Int) {
         val p = player ?: return
         if (trackIndex !in 0 until p.mediaItemCount) return
         val chapter = activeChapters.getOrNull(chapterIndex)
+        val track = activeTracks.getOrNull(trackIndex)
         val currentItem = p.getMediaItemAt(trackIndex)
-        val displayTitle = if (chapter != null) {
-            "${book.title} • ${chapter.title}"
-        } else {
-            book.title
-        }
         val artUri = resolveArtworkUri(book)
-        val updatedMetadata = currentItem.mediaMetadata.buildUpon()
-            .setTitle(displayTitle)
-            .setDisplayTitle(displayTitle)
-            .setSubtitle(book.author)
-            .setArtist(book.author)
-            .setAlbumTitle(book.title)
-            .setDescription(chapter?.title ?: book.author)
-            .apply { if (artUri != null) setArtworkUri(artUri) }
-            .build()
+        val updatedMetadata = if (book.isMusicOrPlaylist) {
+            val musicInfo = resolveMusicTrackDisplayInfo(
+                book = book,
+                track = track,
+                chapter = chapter,
+                trackIndex = trackIndex,
+                totalTracks = activeTracks.size
+            )
+            currentItem.mediaMetadata.buildUpon()
+                .setTitle(musicInfo.songTitle)
+                .setDisplayTitle(musicInfo.songTitle)
+                .setSubtitle(musicInfo.subtitle)
+                .setArtist(musicInfo.artistName)
+                .setAlbumTitle(musicInfo.collectionName)
+                .setDescription(musicInfo.subtitle)
+                .apply { if (artUri != null) setArtworkUri(artUri) }
+                .build()
+        } else {
+            val displayTitle = if (chapter != null) {
+                "${book.title} • ${chapter.title}"
+            } else {
+                book.title
+            }
+            currentItem.mediaMetadata.buildUpon()
+                .setTitle(displayTitle)
+                .setDisplayTitle(displayTitle)
+                .setSubtitle(book.author)
+                .setArtist(book.author)
+                .setAlbumTitle(book.title)
+                .setDescription(chapter?.title ?: book.author)
+                .apply { if (artUri != null) setArtworkUri(artUri) }
+                .build()
+        }
 
         val updatedItem = currentItem.buildUpon()
             .setMediaMetadata(updatedMetadata)
@@ -564,8 +588,13 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         val mediaItems = buildMediaItemsForBook(details.book, details.tracks, activeChapters, initialChapterIdx)
         if (mediaItems.isEmpty()) return false
 
-        val savedSpeed = preferencesRepository.preferences.first().playbackSpeed
-        p.playbackParameters = PlaybackParameters(savedSpeed)
+        val effectiveSpeed = if (details.book.isAudiobookLibraryItem) {
+            preferencesRepository.preferences.first().playbackSpeed
+        } else {
+            1.0f
+        }
+        p.playbackParameters = PlaybackParameters(effectiveSpeed)
+        SpectrumDataBus.setPlaybackSpeed(effectiveSpeed)
         p.setMediaItems(mediaItems, startTrack, startPos)
         p.prepare()
         p.playWhenReady = autoPlay
@@ -598,31 +627,50 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         return tracks.mapIndexedNotNull { index, track ->
             val playable = track.playableUri ?: return@mapIndexedNotNull null
             val uri = if (playable.startsWith("/")) Uri.fromFile(File(playable)) else Uri.parse(playable)
-            val displayTitle = if (initialChapter != null && initialChapter.trackIndex == index) {
-                "${book.title} • ${initialChapter.title}"
-            } else {
-                book.title
-            }
-            val metadata = MediaMetadata.Builder()
-                .setTitle(displayTitle)
-                .setDisplayTitle(displayTitle)
-                .setSubtitle(book.author)
-                .setArtist(book.author)
-                .setAlbumTitle(book.title)
-                .setDescription(initialChapter?.title ?: track.title)
-                .setTrackNumber(index + 1)
-                .setTotalTrackCount(tracks.size)
-                .setIsBrowsable(false)
-                .setIsPlayable(true)
-                .setMediaType(
-                    if (book.isAudiobookLibraryItem) {
-                        MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER
-                    } else {
-                        MediaMetadata.MEDIA_TYPE_MUSIC
-                    }
+            val metadata = if (book.isMusicOrPlaylist) {
+                val trackChapter = chapters.firstOrNull { it.trackIndex == index }
+                val musicInfo = resolveMusicTrackDisplayInfo(
+                    book = book,
+                    track = track,
+                    chapter = trackChapter,
+                    trackIndex = index,
+                    totalTracks = tracks.size
                 )
-                .apply { if (artUri != null) setArtworkUri(artUri) }
-                .build()
+                MediaMetadata.Builder()
+                    .setTitle(musicInfo.songTitle)
+                    .setDisplayTitle(musicInfo.songTitle)
+                    .setSubtitle(musicInfo.subtitle)
+                    .setArtist(musicInfo.artistName)
+                    .setAlbumTitle(musicInfo.collectionName)
+                    .setDescription(musicInfo.subtitle)
+                    .setTrackNumber(index + 1)
+                    .setTotalTrackCount(tracks.size)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .apply { if (artUri != null) setArtworkUri(artUri) }
+                    .build()
+            } else {
+                val displayTitle = if (initialChapter != null && initialChapter.trackIndex == index) {
+                    "${book.title} • ${initialChapter.title}"
+                } else {
+                    book.title
+                }
+                MediaMetadata.Builder()
+                    .setTitle(displayTitle)
+                    .setDisplayTitle(displayTitle)
+                    .setSubtitle(book.author)
+                    .setArtist(book.author)
+                    .setAlbumTitle(book.title)
+                    .setDescription(initialChapter?.title ?: track.title)
+                    .setTrackNumber(index + 1)
+                    .setTotalTrackCount(tracks.size)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)
+                    .apply { if (artUri != null) setArtworkUri(artUri) }
+                    .build()
+            }
             MediaItem.Builder()
                 .setMediaId("$BOOK_PREFIX${book.id}#track=$index")
                 .setUri(uri)
@@ -908,8 +956,13 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 val initialChapter = ChapterTimeCalculator.findChapterIndex(activeChapters, resumeTrack, resumePos)
                 val resolvedItems = buildMediaItemsForBook(details.book, details.tracks, activeChapters, initialChapter)
 
-                val savedSpeed = preferencesRepository.preferences.first().playbackSpeed
-                player?.playbackParameters = PlaybackParameters(savedSpeed)
+                val effectiveSpeed = if (details.book.isAudiobookLibraryItem) {
+                    preferencesRepository.preferences.first().playbackSpeed
+                } else {
+                    1.0f
+                }
+                player?.playbackParameters = PlaybackParameters(effectiveSpeed)
+                SpectrumDataBus.setPlaybackSpeed(effectiveSpeed)
                 lastChapterIndex = initialChapter
 
                 MediaSession.MediaItemsWithStartPosition(resolvedItems, resumeTrack, resumePos)
@@ -940,6 +993,15 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 val resumePos = (details.position?.positionMs ?: 0L).coerceAtLeast(0L)
                 val initialChapter = ChapterTimeCalculator.findChapterIndex(activeChapters, resumeTrack, resumePos)
                 val resolvedItems = buildMediaItemsForBook(details.book, details.tracks, activeChapters, initialChapter)
+
+                val effectiveSpeed = if (details.book.isAudiobookLibraryItem) {
+                    preferencesRepository.preferences.first().playbackSpeed
+                } else {
+                    1.0f
+                }
+                player?.playbackParameters = PlaybackParameters(effectiveSpeed)
+                SpectrumDataBus.setPlaybackSpeed(effectiveSpeed)
+                lastChapterIndex = initialChapter
 
                 MediaSession.MediaItemsWithStartPosition(resolvedItems, resumeTrack, resumePos)
             }

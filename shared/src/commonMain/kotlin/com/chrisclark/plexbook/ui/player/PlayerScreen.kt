@@ -1,9 +1,12 @@
 package com.chrisclark.plexbook.ui.player
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
@@ -38,6 +42,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -70,9 +76,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,9 +101,12 @@ import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.DownloadStatus
+import com.chrisclark.plexbook.domain.model.MusicTrackDisplayInfo
 import com.chrisclark.plexbook.domain.model.ProgressScope
 import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
+import com.chrisclark.plexbook.domain.model.TimeDisplayMode
 import com.chrisclark.plexbook.domain.model.Track
+import com.chrisclark.plexbook.domain.model.resolveMusicTrackDisplayInfo
 import com.chrisclark.plexbook.domain.util.ChapterTimeCalculator
 import com.chrisclark.plexbook.domain.util.TimeFormatter
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
@@ -99,6 +116,8 @@ import com.chrisclark.plexbook.ui.components.SpectrumCanvas
 import com.chrisclark.plexbook.ui.theme.LocalPlexBookColors
 import com.chrisclark.plexbook.ui.theme.WarmLightText
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
+import kotlin.math.sin
 
 @Composable
 fun PlayerScreen(
@@ -123,33 +142,55 @@ fun PlayerScreen(
     modifier: Modifier = Modifier,
     onDownloadTrack: (String) -> Unit = {},
     onCancelTrackDownload: (String) -> Unit = {},
-    onDeleteTrackDownload: (String) -> Unit = {}
+    onDeleteTrackDownload: (String) -> Unit = {},
+    onSwitchToBooks: () -> Unit = onBack,
+    onSwitchToMusic: () -> Unit = onBack
 ) {
     val extendedColors = LocalPlexBookColors.current
     val playback = uiState.playbackState
     val book = playback.book
+    val isMusicMode = book?.isMusicOrPlaylist == true
 
     var showChapterSheet by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showDeleteDownloadConfirm by remember { mutableStateOf(false) }
     var trackPendingDelete by remember { mutableStateOf<Track?>(null) }
 
+    val backgroundBrush = if (isMusicMode) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to extendedColors.accent.copy(alpha = 0.13f),
+                0.38f to extendedColors.playerBackground,
+                1.0f to extendedColors.playerBackground
+            )
+        )
+    } else {
+        null
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(extendedColors.playerBackground)
+            .then(
+                if (backgroundBrush != null) {
+                    Modifier.background(backgroundBrush)
+                } else {
+                    Modifier.background(extendedColors.playerBackground)
+                }
+            )
     ) {
-        // Compact PlexBook player top bar with "← Library" ghost button & spectrum toggle
+        // Player top bar with Library back button, Books/Music quick switcher & spectrum toggle
         Surface(
             color = extendedColors.panel,
             shadowElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column {
+                val compactTopBar = layoutInfo.widthDp < 430
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -160,9 +201,12 @@ fun PlayerScreen(
                         border = BorderStroke(1.dp, extendedColors.border)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(
+                                horizontal = if (compactTopBar) 10.dp else 12.dp,
+                                vertical = 7.dp
+                            ),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -179,14 +223,27 @@ fun PlayerScreen(
                         }
                     }
 
-                    Text(
-                        text = "PlexBook",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = extendedColors.accentDark
-                    )
+                    if (uiState.hasBothModes) {
+                        PlayerModeSwitcher(
+                            isMusicMode = isMusicMode,
+                            compact = compactTopBar,
+                            onSelectBooks = {
+                                if (isMusicMode) onSwitchToBooks()
+                            },
+                            onSelectMusic = {
+                                if (!isMusicMode) onSwitchToMusic()
+                            }
+                        )
+                    } else {
+                        Text(
+                            text = "PlexBook",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = extendedColors.accentDark
+                        )
+                    }
 
                     Surface(
                         onClick = onToggleSpectrum,
@@ -202,7 +259,10 @@ fun PlayerScreen(
                         )
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(
+                                horizontal = if (compactTopBar && uiState.hasBothModes) 9.dp else 10.dp,
+                                vertical = 7.dp
+                            ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -224,16 +284,18 @@ fun PlayerScreen(
                                 },
                                 modifier = Modifier.size(16.dp)
                             )
-                            Text(
-                                text = if (uiState.preferences.spectrumEnabled) "Art" else "Spectrum",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = if (uiState.preferences.spectrumEnabled) {
-                                    extendedColors.accentDark
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
+                            if (!compactTopBar || !uiState.hasBothModes) {
+                                Text(
+                                    text = if (uiState.preferences.spectrumEnabled) "Art" else "Spectrum",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (uiState.preferences.spectrumEnabled) {
+                                        extendedColors.accentDark
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -252,7 +314,7 @@ fun PlayerScreen(
                     CircularProgressIndicator(color = extendedColors.accent)
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Loading audiobook...",
+                        text = "Loading...",
                         style = MaterialTheme.typography.bodyMedium,
                         color = extendedColors.muted
                     )
@@ -267,7 +329,7 @@ fun PlayerScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Select an audiobook from the library to start listening.",
+                    text = "Select an item from the library to start listening.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = extendedColors.muted
                 )
@@ -275,10 +337,21 @@ fun PlayerScreen(
             return
         }
 
-        // Adaptive Player Layout matching plexbook_capacitor CSS media queries & Fold postures
+        val musicDisplayInfo = if (isMusicMode) {
+            resolveMusicTrackDisplayInfo(
+                book = book,
+                track = playback.currentTrack,
+                chapter = playback.currentChapter,
+                trackIndex = playback.currentTrackIndex,
+                totalTracks = uiState.effectiveTracks.size.coerceAtLeast(playback.chapters.size)
+            )
+        } else {
+            null
+        }
+
+        // Adaptive Player Layout supporting Phone, Fold Cover, Fold Unfolded / Tablet, and Tabletop
         when {
             layoutInfo.useTabletopPlayer -> {
-                // Tabletop / Flex posture: Art constrained to upper half, centered controls below hinge
                 Column(modifier = Modifier.fillMaxSize()) {
                     Box(
                         modifier = Modifier
@@ -298,6 +371,7 @@ fun PlayerScreen(
                                 spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
                                 onToggleSpectrum = onToggleSpectrum,
+                                cornerRadius = if (isMusicMode) 16.dp else 12.dp,
                                 modifier = Modifier
                                     .fillMaxHeight(0.84f)
                                     .aspectRatio(1f)
@@ -306,15 +380,28 @@ fun PlayerScreen(
                                 modifier = Modifier.weight(1f, fill = false),
                                 horizontalAlignment = Alignment.Start
                             ) {
-                                BookHeaderMeta(
-                                    book = book,
-                                    downloadedTrackCount = uiState.downloadedTrackCount,
-                                    totalTrackCount = uiState.effectiveTracks.size,
-                                    areAllTracksDownloaded = uiState.areAllTracksDownloaded,
-                                    isWide = true,
-                                    textAlign = TextAlign.Start,
-                                    onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
-                                )
+                                if (musicDisplayInfo != null) {
+                                    MusicHeaderMeta(
+                                        book = book,
+                                        musicInfo = musicDisplayInfo,
+                                        downloadedTrackCount = uiState.downloadedTrackCount,
+                                        totalTrackCount = uiState.effectiveTracks.size,
+                                        areAllTracksDownloaded = uiState.areAllTracksDownloaded,
+                                        isWide = true,
+                                        onPromptDeleteDownload = { showDeleteDownloadConfirm = true },
+                                        onOpenCollection = onBack
+                                    )
+                                } else {
+                                    BookHeaderMeta(
+                                        book = book,
+                                        downloadedTrackCount = uiState.downloadedTrackCount,
+                                        totalTrackCount = uiState.effectiveTracks.size,
+                                        areAllTracksDownloaded = uiState.areAllTracksDownloaded,
+                                        isWide = true,
+                                        textAlign = TextAlign.Start,
+                                        onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
+                                    )
+                                }
                             }
                         }
                     }
@@ -341,25 +428,45 @@ fun PlayerScreen(
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                PlayerControlsSection(
-                                    uiState = uiState,
-                                    isWide = true,
-                                    onTogglePlayPause = onTogglePlayPause,
-                                    onRewind30 = onRewind30,
-                                    onForward30 = onForward30,
-                                    onPrevChapter = onPrevChapter,
-                                    onNextChapter = onNextChapter,
-                                    onSeekFraction = onSeekFraction,
-                                    onToggleProgressScope = onToggleProgressScope,
-                                    onToggleTimeDisplayMode = onToggleTimeDisplayMode,
-                                    onOpenChapters = { showChapterSheet = true },
-                                    onOpenSpeed = { showSpeedDialog = true },
-                                    onDownloadBook = onDownloadBook,
-                                    onCancelDownload = { onCancelDownload(book.id) },
-                                    onDownloadTrack = onDownloadTrack,
-                                    onCancelTrackDownload = onCancelTrackDownload,
-                                    onPromptDeleteTrack = { trackPendingDelete = it }
-                                )
+                                if (musicDisplayInfo != null) {
+                                    MusicControlsSection(
+                                        uiState = uiState,
+                                        musicInfo = musicDisplayInfo,
+                                        isWide = true,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onPrevTrack = onPrevChapter,
+                                        onNextTrack = onNextChapter,
+                                        onSeekFraction = onSeekFraction,
+                                        onToggleTimeDisplayMode = onToggleTimeDisplayMode,
+                                        onOpenQueue = { showChapterSheet = true },
+                                        onDownloadBook = onDownloadBook,
+                                        onCancelDownload = { onCancelDownload(book.id) },
+                                        onDownloadTrack = onDownloadTrack,
+                                        onCancelTrackDownload = onCancelTrackDownload,
+                                        onPromptDeleteTrack = { trackPendingDelete = it },
+                                        onToggleSpectrum = onToggleSpectrum
+                                    )
+                                } else {
+                                    PlayerControlsSection(
+                                        uiState = uiState,
+                                        isWide = true,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onRewind30 = onRewind30,
+                                        onForward30 = onForward30,
+                                        onPrevChapter = onPrevChapter,
+                                        onNextChapter = onNextChapter,
+                                        onSeekFraction = onSeekFraction,
+                                        onToggleProgressScope = onToggleProgressScope,
+                                        onToggleTimeDisplayMode = onToggleTimeDisplayMode,
+                                        onOpenChapters = { showChapterSheet = true },
+                                        onOpenSpeed = { showSpeedDialog = true },
+                                        onDownloadBook = onDownloadBook,
+                                        onCancelDownload = { onCancelDownload(book.id) },
+                                        onDownloadTrack = onDownloadTrack,
+                                        onCancelTrackDownload = onCancelTrackDownload,
+                                        onPromptDeleteTrack = { trackPendingDelete = it }
+                                    )
+                                }
                             }
                         }
                     }
@@ -367,8 +474,7 @@ fun PlayerScreen(
             }
 
             layoutInfo.useTwoPanePlayer -> {
-                // Open Pixel Fold / Book posture / Tablet (>= 700dp):
-                // 2-column grid — Left: generously sized square art/spectrum; Right: meta, progress, controls & extras
+                // Open Pixel Fold / Book posture / Tablet (>= 700dp)
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -402,6 +508,7 @@ fun PlayerScreen(
                                 spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
                                 onToggleSpectrum = onToggleSpectrum,
+                                cornerRadius = if (isMusicMode) 16.dp else 12.dp,
                                 modifier = Modifier.size(twoPaneArtSize)
                             )
                         }
@@ -413,46 +520,77 @@ fun PlayerScreen(
                                 .weight(1f)
                                 .verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.Start,
-                            verticalArrangement = Arrangement.spacedBy(22.dp)
+                            verticalArrangement = Arrangement.spacedBy(20.dp)
                         ) {
-                            BookHeaderMeta(
-                                book = book,
-                                downloadedTrackCount = uiState.downloadedTrackCount,
-                                totalTrackCount = uiState.effectiveTracks.size,
-                                areAllTracksDownloaded = uiState.areAllTracksDownloaded,
-                                isWide = true,
-                                textAlign = TextAlign.Start,
-                                onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
-                            )
-                            PlayerControlsSection(
-                                uiState = uiState,
-                                isWide = true,
-                                sectionSpacing = 20.dp,
-                                playButtonSize = 66.dp,
-                                onTogglePlayPause = onTogglePlayPause,
-                                onRewind30 = onRewind30,
-                                onForward30 = onForward30,
-                                onPrevChapter = onPrevChapter,
-                                onNextChapter = onNextChapter,
-                                onSeekFraction = onSeekFraction,
-                                onToggleProgressScope = onToggleProgressScope,
-                                onToggleTimeDisplayMode = onToggleTimeDisplayMode,
-                                onOpenChapters = { showChapterSheet = true },
-                                onOpenSpeed = { showSpeedDialog = true },
-                                onDownloadBook = onDownloadBook,
-                                onCancelDownload = { onCancelDownload(book.id) },
-                                onDownloadTrack = onDownloadTrack,
-                                onCancelTrackDownload = onCancelTrackDownload,
-                                onPromptDeleteTrack = { trackPendingDelete = it }
-                            )
+                            if (musicDisplayInfo != null) {
+                                MusicHeaderMeta(
+                                    book = book,
+                                    musicInfo = musicDisplayInfo,
+                                    downloadedTrackCount = uiState.downloadedTrackCount,
+                                    totalTrackCount = uiState.effectiveTracks.size,
+                                    areAllTracksDownloaded = uiState.areAllTracksDownloaded,
+                                    isWide = true,
+                                    onPromptDeleteDownload = { showDeleteDownloadConfirm = true },
+                                    onOpenCollection = onBack
+                                )
+                                MusicControlsSection(
+                                    uiState = uiState,
+                                    musicInfo = musicDisplayInfo,
+                                    isWide = true,
+                                    sectionSpacing = 20.dp,
+                                    playButtonSize = 68.dp,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onPrevTrack = onPrevChapter,
+                                    onNextTrack = onNextChapter,
+                                    onSeekFraction = onSeekFraction,
+                                    onToggleTimeDisplayMode = onToggleTimeDisplayMode,
+                                    onOpenQueue = { showChapterSheet = true },
+                                    onDownloadBook = onDownloadBook,
+                                    onCancelDownload = { onCancelDownload(book.id) },
+                                    onDownloadTrack = onDownloadTrack,
+                                    onCancelTrackDownload = onCancelTrackDownload,
+                                    onPromptDeleteTrack = { trackPendingDelete = it },
+                                    onToggleSpectrum = onToggleSpectrum
+                                )
+                            } else {
+                                BookHeaderMeta(
+                                    book = book,
+                                    downloadedTrackCount = uiState.downloadedTrackCount,
+                                    totalTrackCount = uiState.effectiveTracks.size,
+                                    areAllTracksDownloaded = uiState.areAllTracksDownloaded,
+                                    isWide = true,
+                                    textAlign = TextAlign.Start,
+                                    onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
+                                )
+                                PlayerControlsSection(
+                                    uiState = uiState,
+                                    isWide = true,
+                                    sectionSpacing = 20.dp,
+                                    playButtonSize = 66.dp,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onRewind30 = onRewind30,
+                                    onForward30 = onForward30,
+                                    onPrevChapter = onPrevChapter,
+                                    onNextChapter = onNextChapter,
+                                    onSeekFraction = onSeekFraction,
+                                    onToggleProgressScope = onToggleProgressScope,
+                                    onToggleTimeDisplayMode = onToggleTimeDisplayMode,
+                                    onOpenChapters = { showChapterSheet = true },
+                                    onOpenSpeed = { showSpeedDialog = true },
+                                    onDownloadBook = onDownloadBook,
+                                    onCancelDownload = { onCancelDownload(book.id) },
+                                    onDownloadTrack = onDownloadTrack,
+                                    onCancelTrackDownload = onCancelTrackDownload,
+                                    onPromptDeleteTrack = { trackPendingDelete = it }
+                                )
+                            }
                         }
                     }
                 }
             }
 
             else -> {
-                // Phone / Closed Pixel Fold Cover screen:
-                // Scales artwork/spectrum generously in both X & Y on larger phones and distributes sections evenly vertically
+                // Phone / Closed Pixel Fold Cover screen
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val viewportWidth = maxWidth
                     val viewportHeight = maxHeight
@@ -469,9 +607,9 @@ fun PlayerScreen(
                     val compactArtSize = minOf(maxArtWidth, maxArtHeight, 420.dp).coerceAtLeast(172.dp)
 
                     val controlSpacing = when {
-                        viewportHeight >= 760.dp -> 22.dp
-                        viewportHeight >= 660.dp -> 18.dp
-                        else -> 14.dp
+                        viewportHeight >= 760.dp -> 20.dp
+                        viewportHeight >= 660.dp -> 16.dp
+                        else -> 12.dp
                     }
                     val minSectionGap = if (isLargePhone) 16.dp else 12.dp
 
@@ -494,41 +632,75 @@ fun PlayerScreen(
                                 spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
                                 onToggleSpectrum = onToggleSpectrum,
+                                cornerRadius = if (isMusicMode) 16.dp else 12.dp,
                                 modifier = Modifier.size(compactArtSize)
                             )
 
-                            BookHeaderMeta(
-                                book = book,
-                                downloadedTrackCount = uiState.downloadedTrackCount,
-                                totalTrackCount = uiState.effectiveTracks.size,
-                                areAllTracksDownloaded = uiState.areAllTracksDownloaded,
-                                isWide = false,
-                                isLargePhone = isLargePhone,
-                                textAlign = TextAlign.Center,
-                                onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
-                            )
+                            if (musicDisplayInfo != null) {
+                                MusicHeaderMeta(
+                                    book = book,
+                                    musicInfo = musicDisplayInfo,
+                                    downloadedTrackCount = uiState.downloadedTrackCount,
+                                    totalTrackCount = uiState.effectiveTracks.size,
+                                    areAllTracksDownloaded = uiState.areAllTracksDownloaded,
+                                    isWide = false,
+                                    isLargePhone = isLargePhone,
+                                    onPromptDeleteDownload = { showDeleteDownloadConfirm = true },
+                                    onOpenCollection = onBack
+                                )
+                                MusicControlsSection(
+                                    uiState = uiState,
+                                    musicInfo = musicDisplayInfo,
+                                    isWide = false,
+                                    sectionSpacing = controlSpacing,
+                                    playButtonSize = if (isLargePhone) 68.dp else 62.dp,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onPrevTrack = onPrevChapter,
+                                    onNextTrack = onNextChapter,
+                                    onSeekFraction = onSeekFraction,
+                                    onToggleTimeDisplayMode = onToggleTimeDisplayMode,
+                                    onOpenQueue = { showChapterSheet = true },
+                                    onDownloadBook = onDownloadBook,
+                                    onCancelDownload = { onCancelDownload(book.id) },
+                                    onDownloadTrack = onDownloadTrack,
+                                    onCancelTrackDownload = onCancelTrackDownload,
+                                    onPromptDeleteTrack = { trackPendingDelete = it },
+                                    onToggleSpectrum = onToggleSpectrum
+                                )
+                            } else {
+                                BookHeaderMeta(
+                                    book = book,
+                                    downloadedTrackCount = uiState.downloadedTrackCount,
+                                    totalTrackCount = uiState.effectiveTracks.size,
+                                    areAllTracksDownloaded = uiState.areAllTracksDownloaded,
+                                    isWide = false,
+                                    isLargePhone = isLargePhone,
+                                    textAlign = TextAlign.Center,
+                                    onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
+                                )
 
-                            PlayerControlsSection(
-                                uiState = uiState,
-                                isWide = false,
-                                sectionSpacing = controlSpacing,
-                                playButtonSize = if (isLargePhone) 66.dp else 60.dp,
-                                onTogglePlayPause = onTogglePlayPause,
-                                onRewind30 = onRewind30,
-                                onForward30 = onForward30,
-                                onPrevChapter = onPrevChapter,
-                                onNextChapter = onNextChapter,
-                                onSeekFraction = onSeekFraction,
-                                onToggleProgressScope = onToggleProgressScope,
-                                onToggleTimeDisplayMode = onToggleTimeDisplayMode,
-                                onOpenChapters = { showChapterSheet = true },
-                                onOpenSpeed = { showSpeedDialog = true },
-                                onDownloadBook = onDownloadBook,
-                                onCancelDownload = { onCancelDownload(book.id) },
-                                onDownloadTrack = onDownloadTrack,
-                                onCancelTrackDownload = onCancelTrackDownload,
-                                onPromptDeleteTrack = { trackPendingDelete = it }
-                            )
+                                PlayerControlsSection(
+                                    uiState = uiState,
+                                    isWide = false,
+                                    sectionSpacing = controlSpacing,
+                                    playButtonSize = if (isLargePhone) 66.dp else 60.dp,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onRewind30 = onRewind30,
+                                    onForward30 = onForward30,
+                                    onPrevChapter = onPrevChapter,
+                                    onNextChapter = onNextChapter,
+                                    onSeekFraction = onSeekFraction,
+                                    onToggleProgressScope = onToggleProgressScope,
+                                    onToggleTimeDisplayMode = onToggleTimeDisplayMode,
+                                    onOpenChapters = { showChapterSheet = true },
+                                    onOpenSpeed = { showSpeedDialog = true },
+                                    onDownloadBook = onDownloadBook,
+                                    onCancelDownload = { onCancelDownload(book.id) },
+                                    onDownloadTrack = onDownloadTrack,
+                                    onCancelTrackDownload = onCancelTrackDownload,
+                                    onPromptDeleteTrack = { trackPendingDelete = it }
+                                )
+                            }
                         }
                     }
                 }
@@ -536,9 +708,9 @@ fun PlayerScreen(
         }
     }
 
-    // Chapter / Track Selection Modal (`#chapterModal`)
+    // Chapter / Track Queue Modal
     if (showChapterSheet && book != null) {
-        val isMusicOrPlaylist = book.isMusicLibraryItem || book.isPlaylistItem
+        val isMusicOrPlaylist = book.isMusicOrPlaylist
         val allowTrackDownloads = book.source == BookSource.PLEX &&
             (isMusicOrPlaylist || uiState.effectiveTracks.size > 1)
         ChapterSelectionSheet(
@@ -546,10 +718,11 @@ fun PlayerScreen(
             currentChapterIndex = playback.currentChapterIndex,
             onSelectChapter = onSelectChapter,
             onDismiss = { showChapterSheet = false },
-            title = if (isMusicOrPlaylist) "Tracks" else "Select Chapter",
+            title = if (isMusicOrPlaylist) book.title else "Select Chapter",
             tracks = uiState.effectiveTracks,
             trackDownloads = uiState.trackDownloads,
             allowTrackDownload = allowTrackDownloads,
+            isMusicQueue = isMusicOrPlaylist,
             isOnline = uiState.isOnline,
             onDownloadTrack = onDownloadTrack,
             onCancelTrackDownload = onCancelTrackDownload,
@@ -663,19 +836,96 @@ fun PlayerScreen(
 }
 
 @Composable
+private fun PlayerModeSwitcher(
+    isMusicMode: Boolean,
+    compact: Boolean,
+    onSelectBooks: () -> Unit,
+    onSelectMusic: () -> Unit
+) {
+    val extendedColors = LocalPlexBookColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.background,
+        border = BorderStroke(1.dp, extendedColors.border)
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val hPad = if (compact) 9.dp else 12.dp
+            Surface(
+                onClick = onSelectBooks,
+                shape = RoundedCornerShape(8.dp),
+                color = if (!isMusicMode) extendedColors.accentLight else androidx.compose.ui.graphics.Color.Transparent,
+                border = if (!isMusicMode) BorderStroke(1.dp, extendedColors.accent) else null
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = hPad, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = null,
+                        tint = if (!isMusicMode) extendedColors.accentDark else extendedColors.muted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Books",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (!isMusicMode) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (!isMusicMode) extendedColors.accentDark else extendedColors.muted
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onSelectMusic,
+                shape = RoundedCornerShape(8.dp),
+                color = if (isMusicMode) extendedColors.accentLight else androidx.compose.ui.graphics.Color.Transparent,
+                border = if (isMusicMode) BorderStroke(1.dp, extendedColors.accent) else null
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = hPad, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LibraryMusic,
+                        contentDescription = null,
+                        tint = if (isMusicMode) extendedColors.accentDark else extendedColors.muted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Music",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isMusicMode) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (isMusicMode) extendedColors.accentDark else extendedColors.muted
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ArtworkOrSpectrumBox(
     book: Book,
     showSpectrum: Boolean,
     spectrumBandsFlow: StateFlow<SpectrumSnapshot>,
     isPlaying: Boolean,
     onToggleSpectrum: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 12.dp
 ) {
     val extendedColors = LocalPlexBookColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
-            .shadow(elevation = 8.dp, shape = shape, clip = false)
+            .shadow(elevation = if (book.isMusicOrPlaylist) 12.dp else 8.dp, shape = shape, clip = false)
             .clip(shape)
             .background(extendedColors.artworkBackground)
             .border(1.dp, extendedColors.border.copy(alpha = 0.7f), shape)
@@ -700,7 +950,7 @@ private fun ArtworkOrSpectrumBox(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.Headphones,
+                    imageVector = if (book.isMusicOrPlaylist) Icons.Rounded.MusicNote else Icons.Rounded.Headphones,
                     contentDescription = null,
                     tint = extendedColors.muted.copy(alpha = 0.45f),
                     modifier = Modifier.size(64.dp)
@@ -708,6 +958,656 @@ private fun ArtworkOrSpectrumBox(
             }
         }
     }
+}
+
+@Composable
+private fun MusicHeaderMeta(
+    book: Book,
+    musicInfo: MusicTrackDisplayInfo,
+    downloadedTrackCount: Int,
+    totalTrackCount: Int,
+    areAllTracksDownloaded: Boolean,
+    isWide: Boolean,
+    onPromptDeleteDownload: () -> Unit,
+    onOpenCollection: () -> Unit,
+    isLargePhone: Boolean = false
+) {
+    val extendedColors = LocalPlexBookColors.current
+
+    Column(
+        horizontalAlignment = Alignment.Start,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = musicInfo.songTitle,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = when {
+                    isWide -> 26.sp
+                    isLargePhone -> 23.sp
+                    else -> 20.sp
+                },
+                lineHeight = when {
+                    isWide -> 32.sp
+                    isLargePhone -> 28.sp
+                    else -> 25.sp
+                },
+                fontWeight = FontWeight.Bold
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Start,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = musicInfo.subtitle,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = when {
+                    isWide -> 16.sp
+                    isLargePhone -> 15.sp
+                    else -> 14.sp
+                },
+                fontWeight = FontWeight.Medium
+            ),
+            color = extendedColors.accentDark,
+            textAlign = TextAlign.Start,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clickable(onClick = onOpenCollection)
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            musicInfo.trackPositionLabel?.let { trackLabel ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = extendedColors.panel,
+                    border = BorderStroke(1.dp, extendedColors.border)
+                ) {
+                    Text(
+                        text = trackLabel.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp
+                        ),
+                        color = extendedColors.muted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            PlayerSourceBadge(
+                book = book,
+                downloadedTrackCount = downloadedTrackCount,
+                totalTrackCount = totalTrackCount,
+                areAllTracksDownloaded = areAllTracksDownloaded,
+                onPromptDeleteDownload = onPromptDeleteDownload
+            )
+        }
+    }
+}
+
+@Composable
+private fun MusicControlsSection(
+    uiState: PlayerUiState,
+    musicInfo: MusicTrackDisplayInfo,
+    isWide: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onPrevTrack: () -> Unit,
+    onNextTrack: () -> Unit,
+    onSeekFraction: (Float) -> Unit,
+    onToggleTimeDisplayMode: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onDownloadBook: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onDownloadTrack: (String) -> Unit,
+    onCancelTrackDownload: (String) -> Unit,
+    onPromptDeleteTrack: (Track) -> Unit,
+    onToggleSpectrum: () -> Unit,
+    sectionSpacing: Dp = 16.dp,
+    playButtonSize: Dp = if (isWide) 68.dp else 64.dp
+) {
+    val playback = uiState.playbackState
+    val book = playback.book ?: return
+    val extendedColors = LocalPlexBookColors.current
+    val scrubber = ChapterTimeCalculator.computeScrubberDisplay(
+        state = playback,
+        scope = ProgressScope.CURRENT_CHAPTER,
+        timeDisplayMode = uiState.preferences.timeDisplayMode
+    )
+
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val displayFraction = if (isDragging) dragFraction else scrubber.fraction
+
+    val displayElapsedMs = if (isDragging) {
+        (scrubber.totalMs * dragFraction).toLong().coerceIn(0L, scrubber.totalMs)
+    } else {
+        scrubber.elapsedMs
+    }
+    val displayRemainingMs = (scrubber.totalMs - displayElapsedMs).coerceAtLeast(0L)
+    val leftTimeLabel = TimeFormatter.formatDurationMs(displayElapsedMs)
+    val rightTimeLabel = when (uiState.preferences.timeDisplayMode) {
+        TimeDisplayMode.TOTAL -> TimeFormatter.formatDurationMs(scrubber.totalMs)
+        TimeDisplayMode.REMAINING -> TimeFormatter.formatRemainingMs(displayRemainingMs)
+    }
+
+    val currentTrack = uiState.currentTrackWithLiveDownload
+    val currentTrackDownload = currentTrack?.id?.let { uiState.trackDownloads[it] }
+    val isTrackDownloading = currentTrackDownload?.status == DownloadStatus.DOWNLOADING ||
+        currentTrackDownload?.status == DownloadStatus.QUEUED
+    val isCurrentTrackDownloaded = !currentTrack?.localUri.isNullOrBlank()
+    val isActiveAlbumDownload = uiState.activeDownload?.status == DownloadStatus.DOWNLOADING ||
+        uiState.activeDownload?.status == DownloadStatus.QUEUED
+
+    // Determine "Up Next" song title cleanly
+    val nextTrackIndex = playback.currentTrackIndex + 1
+    val nextTrack = uiState.effectiveTracks.getOrNull(nextTrackIndex)
+    val nextChapter = playback.chapters.getOrNull(playback.currentChapterIndex + 1)
+    val nextDisplayInfo = if (nextTrack != null || nextChapter != null) {
+        resolveMusicTrackDisplayInfo(
+            book = book,
+            track = nextTrack,
+            chapter = nextChapter,
+            trackIndex = nextTrackIndex,
+            totalTracks = musicInfo.totalTracks
+        )
+    } else {
+        null
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Plexamp-inspired interactive waveform scrubber showing exact location within the current song
+        MusicWaveformScrubber(
+            seedKey = currentTrack?.id ?: "${book.id}-${playback.currentTrackIndex}",
+            fraction = displayFraction,
+            isDragging = isDragging,
+            onScrub = { newFraction ->
+                isDragging = true
+                dragFraction = newFraction
+            },
+            onScrubFinished = { finalFraction ->
+                isDragging = false
+                onSeekFraction(finalFraction)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Song position timestamps: elapsed on left, live song indicator in center, total/remaining on right
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = leftTimeLabel,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = if (isDragging) extendedColors.accentDark else MaterialTheme.colorScheme.onSurface
+            )
+
+            Text(
+                text = if (isDragging) {
+                    "Seeking in song"
+                } else {
+                    val pct = (displayFraction * 100f).toInt().coerceIn(0, 100)
+                    "$pct%"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = if (isDragging) extendedColors.accentDark else extendedColors.muted
+            )
+
+            Text(
+                text = rightTimeLabel,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = extendedColors.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onToggleTimeDisplayMode)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(sectionSpacing))
+
+        // Plexamp-style music transport bar: Queue | Previous | Play/Pause | Next | Song Download/Spectrum
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (isWide) {
+                Arrangement.spacedBy(16.dp, Alignment.Start)
+            } else {
+                Arrangement.SpaceEvenly
+            },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onOpenQueue,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = "Open track queue",
+                    tint = extendedColors.muted,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onPrevTrack,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipPrevious,
+                    contentDescription = "Previous song",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+
+            FilledIconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier
+                    .size(playButtonSize)
+                    .shadow(elevation = 6.dp, shape = CircleShape),
+                shape = CircleShape,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = extendedColors.accent,
+                    contentColor = WarmLightText
+                )
+            ) {
+                if (playback.isBuffering) {
+                    CircularProgressIndicator(
+                        color = WarmLightText,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(28.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onNextTrack,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = "Next song",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+
+            // Secondary right action: quick download/saved toggle for current song (or spectrum toggle for local)
+            if (book.source == BookSource.PLEX && currentTrack != null) {
+                when {
+                    isTrackDownloading -> {
+                        IconButton(
+                            onClick = { onCancelTrackDownload(currentTrack.id) },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = extendedColors.accent
+                            )
+                        }
+                    }
+
+                    isCurrentTrackDownloaded -> {
+                        IconButton(
+                            onClick = { onPromptDeleteTrack(currentTrack) },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.OfflinePin,
+                                contentDescription = "Current song saved offline",
+                                tint = extendedColors.downloadedText,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+
+                    uiState.isOnline -> {
+                        IconButton(
+                            onClick = { onDownloadTrack(currentTrack.id) },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Download current song",
+                                tint = extendedColors.muted,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+
+                    else -> {
+                        IconButton(
+                            onClick = onToggleSpectrum,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = "Toggle spectrum",
+                                tint = if (uiState.preferences.spectrumEnabled) extendedColors.accentDark else extendedColors.muted,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                IconButton(
+                    onClick = onToggleSpectrum,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = "Toggle spectrum",
+                        tint = if (uiState.preferences.spectrumEnabled) extendedColors.accentDark else extendedColors.muted,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(sectionSpacing))
+
+        // Plexamp-style "Up Next" queue preview bar
+        Surface(
+            onClick = onOpenQueue,
+            shape = RoundedCornerShape(12.dp),
+            color = extendedColors.panel,
+            border = BorderStroke(1.dp, extendedColors.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = null,
+                    tint = extendedColors.accentDark,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (nextDisplayInfo != null) "UP NEXT" else "TRACK LIST",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = extendedColors.muted
+                    )
+                    Text(
+                        text = if (nextDisplayInfo != null) {
+                            if (book.isPlaylistItem && nextDisplayInfo.artistName.isNotBlank() &&
+                                !nextDisplayInfo.artistName.equals(book.author, ignoreCase = true)
+                            ) {
+                                "${nextDisplayInfo.songTitle} \u2022 ${nextDisplayInfo.artistName}"
+                            } else {
+                                nextDisplayInfo.songTitle
+                            }
+                        } else {
+                            "End of ${if (book.isPlaylistItem) "playlist" else "album"} \u2022 View all tracks"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (musicInfo.totalTracks > 0) {
+                    Text(
+                        text = "${musicInfo.trackNumber}/${musicInfo.totalTracks}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = extendedColors.accentDark
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Open queue",
+                    tint = extendedColors.muted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Compact Album/Playlist Download bar or progress when applicable
+        if (book.source == BookSource.PLEX && (!uiState.areAllTracksDownloaded || isActiveAlbumDownload)) {
+            if (isActiveAlbumDownload) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val dl = uiState.activeDownload!!
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = extendedColors.panel,
+                    border = BorderStroke(1.dp, extendedColors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            val pct = (dl.progressFraction * 100).toInt()
+                            Text(
+                                text = if (dl.status == DownloadStatus.QUEUED) {
+                                    "Download queued..."
+                                } else {
+                                    "Downloading ${if (book.isPlaylistItem) "playlist" else "album"}... $pct%"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = extendedColors.accentDark
+                            )
+                            IconButton(
+                                onClick = onCancelDownload,
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cancel,
+                                    contentDescription = "Cancel download",
+                                    tint = extendedColors.muted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { dl.progressFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = extendedColors.accent,
+                            trackColor = extendedColors.seekTrack
+                        )
+                    }
+                }
+            } else if (uiState.isOnline) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val label = when {
+                    book.isPlaylistItem && uiState.downloadedTrackCount > 0 -> "Download Remaining Songs"
+                    book.isPlaylistItem -> "Download Playlist"
+                    uiState.downloadedTrackCount > 0 -> "Download Remaining Songs"
+                    else -> "Download Album"
+                }
+                Surface(
+                    onClick = onDownloadBook,
+                    shape = RoundedCornerShape(50),
+                    color = extendedColors.panel,
+                    border = BorderStroke(1.dp, extendedColors.border)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = extendedColors.accentDark,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Plexamp-inspired interactive waveform scrubber for music playback.
+ * Supports tap-to-seek and smooth horizontal drag scrubbing within the current song.
+ */
+@Composable
+private fun MusicWaveformScrubber(
+    seedKey: String,
+    fraction: Float,
+    isDragging: Boolean,
+    onScrub: (Float) -> Unit,
+    onScrubFinished: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = LocalPlexBookColors.current
+    val clampedFraction = fraction.coerceIn(0f, 1f)
+    val bars = remember(seedKey) { generateSongWaveformBars(seedKey, barCount = 56) }
+    var latestDragFraction by remember { mutableFloatStateOf(clampedFraction) }
+
+    Canvas(
+        modifier = modifier
+            .semantics {
+                contentDescription = "Song progress scrubber"
+                progressBarRangeInfo = ProgressBarRangeInfo(clampedFraction, 0f..1f)
+                setProgress { target ->
+                    onScrubFinished(target.coerceIn(0f, 1f))
+                    true
+                }
+            }
+            .pointerInput(seedKey) {
+                detectTapGestures { offset ->
+                    val width = size.width.toFloat().coerceAtLeast(1f)
+                    val target = (offset.x / width).coerceIn(0f, 1f)
+                    onScrubFinished(target)
+                }
+            }
+            .pointerInput(seedKey) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val target = (offset.x / width).coerceIn(0f, 1f)
+                        latestDragFraction = target
+                        onScrub(target)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val target = (change.position.x / width).coerceIn(0f, 1f)
+                        latestDragFraction = target
+                        onScrub(target)
+                    },
+                    onDragEnd = {
+                        onScrubFinished(latestDragFraction)
+                    },
+                    onDragCancel = {
+                        onScrubFinished(latestDragFraction)
+                    }
+                )
+            }
+    ) {
+        val barCount = bars.size
+        if (barCount == 0 || size.width <= 0f || size.height <= 0f) return@Canvas
+
+        val totalWidth = size.width
+        val centerY = size.height / 2f
+        val maxBarHeight = size.height * 0.86f
+        val slotWidth = totalWidth / barCount
+        val barWidth = (slotWidth * 0.58f).coerceAtLeast(2f)
+        val playheadX = totalWidth * clampedFraction
+
+        for (i in 0 until barCount) {
+            val barCenterX = (i + 0.5f) * slotWidth
+            val barHeight = (bars[i] * maxBarHeight).coerceAtLeast(4f)
+            val top = centerY - barHeight / 2f
+            val isPlayed = barCenterX <= playheadX
+            val color = when {
+                isPlayed -> extendedColors.accent
+                else -> extendedColors.seekTrack.copy(alpha = 0.85f)
+            }
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(barCenterX - barWidth / 2f, top),
+                size = Size(barWidth, barHeight),
+                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+            )
+        }
+
+        // Crisp vertical playhead cursor
+        val headWidth = if (isDragging) 3.5.dp.toPx() else 2.5.dp.toPx()
+        val headHeight = if (isDragging) size.height else size.height * 0.92f
+        val clampedHeadX = playheadX.coerceIn(headWidth / 2f, (totalWidth - headWidth / 2f).coerceAtLeast(headWidth / 2f))
+        drawRoundRect(
+            color = extendedColors.accentDark,
+            topLeft = Offset(clampedHeadX - headWidth / 2f, centerY - headHeight / 2f),
+            size = Size(headWidth, headHeight),
+            cornerRadius = CornerRadius(headWidth / 2f, headWidth / 2f)
+        )
+    }
+}
+
+private fun generateSongWaveformBars(seedKey: String, barCount: Int): FloatArray {
+    val result = FloatArray(barCount)
+    var state = seedKey.hashCode().toLong() * 6364136223846793005L + 1442695040888963407L
+    for (i in 0 until barCount) {
+        state = state * 6364136223846793005L + 1442695040888963407L
+        val rand = ((state ushr 33) and 0x7FFFFFFFL).toFloat() / Int.MAX_VALUE.toFloat()
+        val position = i.toFloat() / (barCount - 1).coerceAtLeast(1).toFloat()
+        // Gentle intro/outro taper + musical verse/chorus contour
+        val envelope = 0.45f + 0.55f * sin(position * kotlin.math.PI).toFloat()
+        val phrase = 0.72f + 0.28f * abs(sin(position * kotlin.math.PI * 3.5).toFloat())
+        result[i] = (0.22f + rand * 0.78f * envelope * phrase).coerceIn(0.18f, 1.0f)
+    }
+    return result
 }
 
 @Composable

@@ -6,6 +6,7 @@ import com.chrisclark.plexbook.data.remote.PlexApiClient
 import com.chrisclark.plexbook.data.remote.createPlatformHttpClient
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
 import com.chrisclark.plexbook.domain.repository.PlaybackRepository
+import com.chrisclark.plexbook.domain.util.DownloadCoordinator
 import com.chrisclark.plexbook.ui.library.LibraryViewModel
 import com.chrisclark.plexbook.ui.player.PlayerViewModel
 import com.chrisclark.plexbook.ui.settings.PreferencesViewModel
@@ -23,6 +24,7 @@ val sharedModule = module {
     single { get<PlexBookDatabase>().playbackPositionDao() }
 
     single { PreferencesRepository(get()) }
+    single { DownloadCoordinator() }
     single { PlexApiClient(get(), get()) }
     single { PlaybackRepository(get(), get()) }
     single { LibraryRepository(get(), get(), get(), get(), get(), get(), get(), get()) }

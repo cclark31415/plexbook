@@ -92,6 +92,80 @@ data class Book(
         get() = source == BookSource.LOCAL ||
             (!isPlaylistItem &&
                 (librarySectionTitle.isNullOrBlank() || isAudiobookSectionTitle(librarySectionTitle)))
+
+    val isMusicOrPlaylist: Boolean
+        get() = isMusicLibraryItem || isPlaylistItem
+}
+
+data class MusicTrackDisplayInfo(
+    val songTitle: String,
+    val artistName: String,
+    val collectionName: String,
+    val subtitle: String,
+    val trackNumber: Int,
+    val totalTracks: Int
+) {
+    val trackPositionLabel: String?
+        get() = if (totalTracks > 0) "Track $trackNumber of $totalTracks" else null
+}
+
+fun resolveMusicTrackDisplayInfo(
+    book: Book,
+    track: Track?,
+    chapter: Chapter?,
+    trackIndex: Int,
+    totalTracks: Int
+): MusicTrackDisplayInfo {
+    val rawTitle = track?.title?.takeIf { it.isNotBlank() }
+        ?: chapter?.title?.takeIf { it.isNotBlank() }
+        ?: book.title
+    val effectiveTotal = totalTracks.coerceAtLeast(if (track != null || chapter != null) 1 else 0)
+    val effectiveNumber = (trackIndex + 1).coerceIn(1, effectiveTotal.coerceAtLeast(1))
+
+    return if (book.isPlaylistItem) {
+        val separator = " \u2014 "
+        val hasArtistSuffix = rawTitle.contains(separator)
+        val songTitle = if (hasArtistSuffix) {
+            rawTitle.substringBeforeLast(separator).trim().ifBlank { rawTitle }
+        } else {
+            rawTitle
+        }
+        val artistName = if (hasArtistSuffix) {
+            rawTitle.substringAfterLast(separator).trim()
+        } else {
+            ""
+        }
+        val subtitle = when {
+            artistName.isNotBlank() && book.title.isNotBlank() -> "$artistName \u2022 ${book.title}"
+            artistName.isNotBlank() -> artistName
+            else -> book.title
+        }
+        MusicTrackDisplayInfo(
+            songTitle = songTitle,
+            artistName = artistName.ifBlank { book.author },
+            collectionName = book.title,
+            subtitle = subtitle,
+            trackNumber = effectiveNumber,
+            totalTracks = effectiveTotal
+        )
+    } else {
+        val artistName = book.author.trim()
+        val albumName = book.title.trim()
+        val subtitle = when {
+            artistName.isNotBlank() && albumName.isNotBlank() && !artistName.equals(albumName, ignoreCase = true) ->
+                "$artistName \u2022 $albumName"
+            artistName.isNotBlank() -> artistName
+            else -> albumName
+        }
+        MusicTrackDisplayInfo(
+            songTitle = rawTitle,
+            artistName = artistName,
+            collectionName = albumName,
+            subtitle = subtitle,
+            trackNumber = effectiveNumber,
+            totalTracks = effectiveTotal
+        )
+    }
 }
 
 data class ArtistGroup(
@@ -193,6 +267,11 @@ data class PlaybackState(
         }
 }
 
+const val MIN_SIMULTANEOUS_DOWNLOADS = 1
+const val MAX_SIMULTANEOUS_DOWNLOADS = 6
+const val DEFAULT_SIMULTANEOUS_DOWNLOADS = 3
+val SIMULTANEOUS_DOWNLOAD_OPTIONS: List<Int> = listOf(1, 2, 3, 4, 6)
+
 data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val spectrumEnabled: Boolean = false,
@@ -207,7 +286,11 @@ data class AppPreferences(
     val plexServerName: String? = null,
     val plexServerUrl: String? = null,
     val selectedLibraryKeys: Set<String> = emptySet(),
-    val lastPlayedBookId: String? = null
+    val lastPlayedBookId: String? = null,
+    val lastPlayedAudiobookId: String? = null,
+    val lastPlayedMusicId: String? = null,
+    val maxSimultaneousDownloads: Int = DEFAULT_SIMULTANEOUS_DOWNLOADS,
+    val backgroundDownloadsEnabled: Boolean = true
 ) {
     val isPlexConnected: Boolean
         get() = !plexToken.isNullOrBlank() && !plexServerUrl.isNullOrBlank()

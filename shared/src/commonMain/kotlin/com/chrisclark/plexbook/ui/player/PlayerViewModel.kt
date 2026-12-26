@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.chrisclark.plexbook.data.prefs.PreferencesRepository
 import com.chrisclark.plexbook.domain.model.AppPreferences
+import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.ProgressScope
@@ -38,10 +39,24 @@ data class PlayerUiState(
     val trackDownloads: Map<String, DownloadProgress> = emptyMap(),
     val liveTracks: List<Track> = emptyList(),
     val isOnline: Boolean = true,
-    val isLoadingBook: Boolean = false
+    val isLoadingBook: Boolean = false,
+    val hasAudiobooks: Boolean = false,
+    val hasMusic: Boolean = false,
+    val lastAudiobook: Book? = null,
+    val lastMusicItem: Book? = null
 ) {
     val activeDownload: DownloadProgress?
         get() = playbackState.book?.id?.let { downloads[it] }
+
+    val hasBothModes: Boolean
+        get() = hasAudiobooks && hasMusic
+
+    val quickSwitchTarget: Book?
+        get() = when (playbackState.book?.isMusicOrPlaylist) {
+            true -> lastAudiobook
+            false -> lastMusicItem
+            null -> null
+        }
 
     val effectiveTracks: List<Track>
         get() = liveTracks.ifEmpty { playbackState.tracks }
@@ -98,19 +113,66 @@ class PlayerViewModel(
         if (bookId == null) flowOf(emptyList()) else libraryRepository.observeTracksForBook(bookId)
     }
 
+    private data class SwitchModeSummary(
+        val hasAudiobooks: Boolean,
+        val hasMusic: Boolean,
+        val lastAudiobook: Book?,
+        val lastMusicItem: Book?
+    )
+
+    private val switchModeSummaryFlow = combine(
+        libraryRepository.observeAllBooks(),
+        preferencesRepository.preferences,
+        networkMonitor.isOnline
+    ) { allBooks, prefs, online ->
+        val audiobooks = allBooks.filter { it.book.isAudiobookLibraryItem }
+        val musicItems = allBooks.filter { it.book.isMusicOrPlaylist }
+        val availableAudiobooks = if (online) audiobooks else audiobooks.filter { it.book.isLocallyAvailable }
+        val availableMusic = if (online) musicItems else musicItems.filter { it.book.isLocallyAvailable }
+
+        val resolvedAudiobook = prefs.lastPlayedAudiobookId
+            ?.let { id -> availableAudiobooks.firstOrNull { it.book.id == id }?.book }
+            ?: availableAudiobooks
+                .filter { it.position != null }
+                .maxByOrNull { it.position?.updatedAt ?: 0L }
+                ?.book
+
+        val resolvedMusic = prefs.lastPlayedMusicId
+            ?.let { id -> availableMusic.firstOrNull { it.book.id == id }?.book }
+            ?: availableMusic
+                .filter { it.position != null }
+                .maxByOrNull { it.position?.updatedAt ?: 0L }
+                ?.book
+
+        SwitchModeSummary(
+            hasAudiobooks = audiobooks.isNotEmpty(),
+            hasMusic = musicItems.isNotEmpty(),
+            lastAudiobook = resolvedAudiobook,
+            lastMusicItem = resolvedMusic
+        )
+    }.distinctUntilChanged()
+
+    private data class PlayerCoreSnapshot(
+        val playback: PlaybackState,
+        val liveTracks: List<Track>,
+        val prefs: AppPreferences,
+        val switchSummary: SwitchModeSummary
+    )
+
     val uiState: StateFlow<PlayerUiState> = combine(
         combine(
             audioPlayerController.playbackState,
             liveBookFlow,
             liveTracksFlow,
-            preferencesRepository.preferences
-        ) { playback, liveBook, liveTracks, prefs ->
+            preferencesRepository.preferences,
+            switchModeSummaryFlow
+        ) { playback, liveBook, liveTracks, prefs, switchSummary ->
             val mergedPlayback = if (liveBook != null && playback.book?.id == liveBook.id) {
                 playback.copy(book = liveBook)
             } else {
                 playback
             }
-            Triple(mergedPlayback, liveTracks, prefs)
+            PlayerCoreSnapshot(mergedPlayback, liveTracks, prefs, switchSummary)
         },
         downloadController.downloads,
         downloadController.trackDownloads,
@@ -118,13 +180,17 @@ class PlayerViewModel(
         _isLoadingBook
     ) { core, downloads, trackDownloads, online, loading ->
         PlayerUiState(
-            playbackState = core.first,
-            preferences = core.third,
+            playbackState = core.playback,
+            preferences = core.prefs,
             downloads = downloads,
             trackDownloads = trackDownloads,
-            liveTracks = core.second,
+            liveTracks = core.liveTracks,
             isOnline = online,
-            isLoadingBook = loading
+            isLoadingBook = loading,
+            hasAudiobooks = core.switchSummary.hasAudiobooks,
+            hasMusic = core.switchSummary.hasMusic,
+            lastAudiobook = core.switchSummary.lastAudiobook,
+            lastMusicItem = core.switchSummary.lastMusicItem
         )
     }.stateIn(
         scope = viewModelScope,
@@ -178,6 +244,11 @@ class PlayerViewModel(
                     throw IllegalStateException("No playable audio tracks available")
                 }
                 preferencesRepository.setLastPlayedBookId(bookId)
+                if (details.book.isMusicOrPlaylist) {
+                    preferencesRepository.setLastPlayedMusicId(bookId)
+                } else {
+                    preferencesRepository.setLastPlayedAudiobookId(bookId)
+                }
                 val startTrack = (details.position?.trackIndex ?: 0)
                     .coerceIn(0, details.tracks.lastIndex)
                 val startPos = details.position?.positionMs ?: 0L
@@ -215,9 +286,13 @@ class PlayerViewModel(
 
     fun seekToFraction(fraction: Float) {
         val current = uiState.value
+        val scope = ChapterTimeCalculator.effectiveProgressScope(
+            state = current.playbackState,
+            preferredScope = current.preferences.progressScope
+        )
         val target = ChapterTimeCalculator.resolveSeekTarget(
             state = current.playbackState,
-            scope = current.preferences.progressScope,
+            scope = scope,
             fraction = fraction
         )
         audioPlayerController.seekTo(target.trackIndex, target.positionMs)

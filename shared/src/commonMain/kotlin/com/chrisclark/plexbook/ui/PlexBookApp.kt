@@ -21,6 +21,7 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
 import coil3.request.crossfade
+import com.chrisclark.plexbook.domain.model.LibraryContentFilter
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
 import com.chrisclark.plexbook.ui.library.LibraryScreen
 import com.chrisclark.plexbook.ui.library.LibraryViewModel
@@ -44,6 +45,7 @@ fun PlexBookApp(
     onPickLocalFiles: () -> Unit = {},
     onPickLocalFolder: () -> Unit = {},
     onThemeChanged: (isDark: Boolean) -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> }
 ) {
     setSingletonImageLoaderFactory { context ->
@@ -157,6 +159,7 @@ fun PlexBookApp(
                                     activeRoute = PlexBookRoute.PLAYER
                                 },
                                 onMiniPlayerTogglePlayPause = playerViewModel::togglePlayPause,
+                                onMiniPlayerNextTrack = playerViewModel::nextChapter,
                                 onConnectPlex = libraryViewModel::startPlexSignIn,
                                 onOpenSettings = { activeRoute = PlexBookRoute.PREFERENCES },
                                 onPickLocalFiles = onPickLocalFiles,
@@ -183,7 +186,15 @@ fun PlexBookApp(
                                 uiState = playerState,
                                 spectrumBandsFlow = playerViewModel.spectrumBands,
                                 layoutInfo = layoutInfo,
-                                onBack = { activeRoute = PlexBookRoute.LIBRARY },
+                                onBack = {
+                                    if (playerState.hasBothModes) {
+                                        val isMusic = playerState.playbackState.book?.isMusicOrPlaylist == true
+                                        libraryViewModel.updateContentFilter(
+                                            if (isMusic) LibraryContentFilter.MUSIC else LibraryContentFilter.AUDIOBOOKS
+                                        )
+                                    }
+                                    activeRoute = PlexBookRoute.LIBRARY
+                                },
                                 onTogglePlayPause = playerViewModel::togglePlayPause,
                                 onRewind30 = playerViewModel::rewind30Seconds,
                                 onForward30 = playerViewModel::forward30Seconds,
@@ -200,7 +211,31 @@ fun PlexBookApp(
                                 onDeleteDownload = playerViewModel::deleteDownloadedBook,
                                 onDownloadTrack = playerViewModel::downloadTrack,
                                 onCancelTrackDownload = playerViewModel::cancelTrackDownload,
-                                onDeleteTrackDownload = playerViewModel::deleteDownloadedTrack
+                                onDeleteTrackDownload = playerViewModel::deleteDownloadedTrack,
+                                onSwitchToBooks = {
+                                    val target = playerState.lastAudiobook
+                                    if (target != null) {
+                                        playerViewModel.openBook(
+                                            bookId = target.id,
+                                            autoPlay = playerState.playbackState.isPlaying
+                                        )
+                                    } else {
+                                        libraryViewModel.updateContentFilter(LibraryContentFilter.AUDIOBOOKS)
+                                        activeRoute = PlexBookRoute.LIBRARY
+                                    }
+                                },
+                                onSwitchToMusic = {
+                                    val target = playerState.lastMusicItem
+                                    if (target != null) {
+                                        playerViewModel.openBook(
+                                            bookId = target.id,
+                                            autoPlay = playerState.playbackState.isPlaying
+                                        )
+                                    } else {
+                                        libraryViewModel.updateContentFilter(LibraryContentFilter.MUSIC)
+                                        activeRoute = PlexBookRoute.LIBRARY
+                                    }
+                                }
                             )
                         }
 
@@ -223,7 +258,14 @@ fun PlexBookApp(
                                 onDisconnectPlex = preferencesViewModel::disconnectPlex,
                                 onOpenGitHubIssues = preferencesViewModel::openGitHubIssues,
                                 onCheckForUpdates = { preferencesViewModel.checkForUpdates() },
-                                onOpenReleaseUrl = preferencesViewModel::openReleaseUrl
+                                onOpenReleaseUrl = preferencesViewModel::openReleaseUrl,
+                                onSetMaxSimultaneousDownloads = preferencesViewModel::setMaxSimultaneousDownloads,
+                                onSetBackgroundDownloadsEnabled = { enabled ->
+                                    if (enabled) {
+                                        onRequestNotificationPermission()
+                                    }
+                                    preferencesViewModel.setBackgroundDownloadsEnabled(enabled)
+                                }
                             )
                         }
                     }
