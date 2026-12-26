@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -44,7 +47,9 @@ import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
@@ -106,6 +111,7 @@ import com.chrisclark.plexbook.domain.model.resolveMusicTrackDisplayInfo
 import com.chrisclark.plexbook.domain.util.ChapterTimeCalculator
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
 import com.chrisclark.plexbook.ui.components.BookCard
+import com.chrisclark.plexbook.ui.components.HomeCollectionCard
 import com.chrisclark.plexbook.ui.components.OfflineBanner
 import com.chrisclark.plexbook.ui.theme.LocalPlexBookColors
 import com.chrisclark.plexbook.ui.theme.WarmLightText
@@ -140,10 +146,38 @@ fun LibraryScreen(
     onDownloadArtist: (ArtistGroup) -> Unit = {},
     onCancelArtistDownloads: (ArtistGroup) -> Unit = {},
     onDeleteArtistDownloads: (ArtistGroup) -> Unit = {},
-    onMiniPlayerNextTrack: () -> Unit = {}
+    onMiniPlayerNextTrack: () -> Unit = {},
+    onSelectPodcast: (String?) -> Unit = {},
+    onToggleShowArchivedEpisodes: (Boolean) -> Unit = {},
+    onPlayPodcastEpisode: (bookId: String, trackIndex: Int) -> Unit = { _, _ -> },
+    onAddPodcastByUrl: (url: String, username: String?, password: String?, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
+    onPickOpmlFile: () -> Unit = {},
+    onImportPodcastText: (content: String, username: String?, password: String?, onComplete: () -> Unit) -> Unit = { _, _, _, _ -> },
+    onClearPodcastActionState: () -> Unit = {},
+    onRefreshPodcast: (String) -> Unit = {},
+    onUnsubscribePodcast: (String) -> Unit = {},
+    onDownloadPodcastEpisode: (bookId: String, trackId: String) -> Unit = { _, _ -> },
+    onCancelPodcastEpisodeDownload: (trackId: String) -> Unit = {},
+    onDeletePodcastEpisodeDownload: (bookId: String, trackId: String) -> Unit = { _, _ -> },
+    onTogglePodcastEpisodeArchived: (bookId: String, trackId: String, archived: Boolean) -> Unit = { _, _, _ -> },
+    onMarkPodcastEpisodeFinished: (bookId: String, trackId: String) -> Unit = { _, _ -> },
+    onEnterPodcastSelectionMode: (initialTrackId: String?) -> Unit = {},
+    onExitPodcastSelectionMode: () -> Unit = {},
+    onTogglePodcastEpisodeSelection: (trackId: String) -> Unit = {},
+    onSelectAllPodcastEpisodes: () -> Unit = {},
+    onUnselectAllPodcastEpisodes: () -> Unit = {},
+    onArchiveSelectedPodcastEpisodes: () -> Unit = {},
+    onOpenPodcastNowPlaying: () -> Unit = {},
+    onClosePodcastNowPlaying: () -> Unit = {},
+    onPlayPodcastNowPlaying: (startIndex: Int) -> Unit = {},
+    onReorderPodcastNowPlaying: (List<String>) -> Unit = {},
+    onRemovePodcastNowPlayingItem: (String) -> Unit = {},
+    onResetPodcastNowPlayingOrder: () -> Unit = {}
 ) {
     val extendedColors = LocalPlexBookColors.current
     var showAddLocalDialog by remember { mutableStateOf(false) }
+    var showAddPodcastDialog by remember { mutableStateOf(false) }
+    var showImportPodcastDialog by remember { mutableStateOf(false) }
     var bookPendingDelete by remember { mutableStateOf<Book?>(null) }
     var artistPendingDelete by remember { mutableStateOf<ArtistGroup?>(null) }
     val isWideToolbar = layoutInfo.widthDp >= 600
@@ -190,7 +224,7 @@ fun LibraryScreen(
                                 strokeWidth = 2.dp,
                                 color = extendedColors.accent
                             )
-                        } else if (uiState.preferences.isPlexConnected && uiState.isOnline) {
+                        } else if ((uiState.preferences.isPlexConnected || uiState.contentFilter == LibraryContentFilter.PODCASTS) && uiState.isOnline) {
                             IconButton(
                                 onClick = onRefresh,
                                 modifier = Modifier.size(38.dp)
@@ -253,7 +287,58 @@ fun LibraryScreen(
         // Sticky `.offline-banner` directly beneath `.topbar`
         OfflineBanner(visible = !uiState.isOnline)
 
+        val selectedPodcast = uiState.selectedPodcast
+        if (uiState.showPodcastNowPlaying) {
+            PodcastNowPlayingView(
+                items = uiState.podcastNowPlaying,
+                playbackState = playbackState,
+                isOnline = uiState.isOnline,
+                horizontalPaddingDp = if (isWideToolbar) 20 else 12,
+                onBack = onClosePodcastNowPlaying,
+                onPlayAtIndex = onPlayPodcastNowPlaying,
+                onReorder = onReorderPodcastNowPlaying,
+                onRemoveItem = onRemovePodcastNowPlayingItem,
+                onResetOrderByDownloadTime = onResetPodcastNowPlayingOrder,
+                modifier = Modifier.weight(1f)
+            )
+        } else if (selectedPodcast != null) {
+            PodcastShowDetailView(
+                podcast = selectedPodcast,
+                feed = uiState.selectedPodcastFeed,
+                episodes = uiState.selectedPodcastEpisodes,
+                showArchived = uiState.showArchivedPodcastEpisodes,
+                isOnline = uiState.isOnline,
+                isRefreshing = uiState.isRefreshing,
+                playbackState = playbackState,
+                trackDownloads = uiState.trackDownloads,
+                horizontalPaddingDp = if (isWideToolbar) 20 else 12,
+                onBack = { onSelectPodcast(null) },
+                onRefreshPodcast = { onRefreshPodcast(selectedPodcast.id) },
+                onUnsubscribePodcast = { onUnsubscribePodcast(selectedPodcast.id) },
+                onToggleShowArchived = onToggleShowArchivedEpisodes,
+                onPlayEpisode = { trackIndex -> onPlayPodcastEpisode(selectedPodcast.id, trackIndex) },
+                onDownloadEpisode = { trackId -> onDownloadPodcastEpisode(selectedPodcast.id, trackId) },
+                onCancelEpisodeDownload = onCancelPodcastEpisodeDownload,
+                onDeleteEpisodeDownload = { trackId -> onDeletePodcastEpisodeDownload(selectedPodcast.id, trackId) },
+                onToggleEpisodeArchived = { trackId, archived ->
+                    onTogglePodcastEpisodeArchived(selectedPodcast.id, trackId, archived)
+                },
+                onMarkEpisodeFinished = { trackId ->
+                    onMarkPodcastEpisodeFinished(selectedPodcast.id, trackId)
+                },
+                isSelectionMode = uiState.isPodcastSelectionMode,
+                selectedEpisodeIds = uiState.selectedPodcastEpisodeIds,
+                onEnterSelectionMode = onEnterPodcastSelectionMode,
+                onExitSelectionMode = onExitPodcastSelectionMode,
+                onToggleEpisodeSelection = onTogglePodcastEpisodeSelection,
+                onSelectAllEpisodes = onSelectAllPodcastEpisodes,
+                onUnselectAllEpisodes = onUnselectAllPodcastEpisodes,
+                onArchiveSelectedEpisodes = onArchiveSelectedPodcastEpisodes,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
         // Responsive `.library-toolbar`: side-by-side when width >= 600dp, stacked on compact phones
+        val isPodcastsTab = uiState.contentFilter == LibraryContentFilter.PODCASTS
         val isArtistsTopLevel = uiState.showContentFilter &&
             uiState.contentFilter == LibraryContentFilter.MUSIC &&
             uiState.musicViewMode == MusicViewMode.ARTISTS &&
@@ -263,23 +348,55 @@ fun LibraryScreen(
             uiState.musicViewMode == MusicViewMode.ARTISTS &&
             uiState.selectedArtistName != null
 
+        val isHomeTab = uiState.contentFilter == LibraryContentFilter.ALL && uiState.searchQuery.isBlank()
+        val homePodcastTile = if (isHomeTab) uiState.podcastHomeTile else null
+        val homeMusicTile = if (isHomeTab) {
+            val baseMusicTile = uiState.musicHomeTile
+            val liveMusicBook = playbackState.book?.takeIf { it.isMusicOrPlaylist }
+            if (baseMusicTile != null && liveMusicBook != null && playbackState.tracks.isNotEmpty()) {
+                val upcoming = playbackState.tracks.drop(playbackState.currentTrackIndex.coerceAtLeast(0))
+                val liveThumbs = buildMusicHomeThumbnails(
+                    activeMusicBook = liveMusicBook,
+                    upcomingTracks = upcoming,
+                    musicItems = uiState.availableMusicItems
+                )
+                val liveTrackTitle = playbackState.currentTrack?.title?.takeIf { it.isNotBlank() }
+                baseMusicTile.copy(
+                    thumbnails = liveThumbs,
+                    subtitle = liveTrackTitle?.let { "Now: $it" } ?: baseMusicTile.subtitle,
+                    footerLabel = "NOW PLAYING",
+                    quickPlayBookId = liveMusicBook.id
+                )
+            } else {
+                baseMusicTile
+            }
+        } else {
+            null
+        }
+        val homeCollectionCount = (if (homePodcastTile != null) 1 else 0) + (if (homeMusicTile != null) 1 else 0)
+
         val countLabel = when {
+            isPodcastsTab ->
+                "${uiState.books.size} ${if (uiState.books.size == 1) "podcast" else "podcasts"}"
             isArtistsTopLevel ->
                 "${uiState.artists.size} ${if (uiState.artists.size == 1) "artist" else "artists"}"
             uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.MUSIC && uiState.musicViewMode == MusicViewMode.PLAYLISTS ->
                 "${uiState.books.size} ${if (uiState.books.size == 1) "playlist" else "playlists"}"
             uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.MUSIC ->
                 "${uiState.books.size} ${if (uiState.books.size == 1) "album" else "albums"}"
-            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.ALL ->
-                "${uiState.books.size} ${if (uiState.books.size == 1) "item" else "items"}"
+            uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.ALL -> {
+                val totalHomeItems = uiState.books.size + homeCollectionCount
+                "$totalHomeItems ${if (totalHomeItems == 1) "item" else "items"}"
+            }
             else ->
                 "${uiState.books.size} ${if (uiState.books.size == 1) "book" else "books"}"
         }
         val searchPlaceholder = when {
+            isPodcastsTab -> "Search podcasts or creators..."
             uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.MUSIC ->
                 "Search music, artists, or playlists..."
             uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.ALL ->
-                "Search audiobooks, music, or artists..."
+                "Search books, music, or podcasts..."
             else -> "Search audiobooks or authors..."
         }
         Column(
@@ -300,73 +417,18 @@ fun LibraryScreen(
                         placeholder = searchPlaceholder,
                         modifier = Modifier.weight(1f)
                     )
-                    if (uiState.isOnline) {
+                    if (uiState.isOnline && !isPodcastsTab) {
                         SourceFilterSegmentedBar(
                             selected = uiState.sourceFilter,
                             onSelect = onSourceFilterChange
                         )
                     }
-                    if (!uiState.showContentFilter) {
-                        Text(
-                            text = countLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = extendedColors.muted
-                        )
-                    }
-                }
-                if (uiState.showContentFilter) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            ContentFilterSegmentedBar(
-                                selected = uiState.contentFilter,
-                                onSelect = onContentFilterChange
-                            )
-                            if (uiState.contentFilter == LibraryContentFilter.MUSIC) {
-                                MusicViewSubTabs(
-                                    selected = uiState.musicViewMode,
-                                    onSelect = onMusicViewModeChange
-                                )
-                            }
-                        }
-                        Text(
-                            text = countLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = extendedColors.muted
-                        )
-                    }
-                }
-            } else {
-                PlexSearchField(
-                    query = uiState.searchQuery,
-                    onQueryChange = onSearchChange,
-                    placeholder = searchPlaceholder,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (uiState.isOnline) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        SourceFilterSegmentedBar(
-                            selected = uiState.sourceFilter,
-                            onSelect = onSourceFilterChange
-                        )
-                        if (!uiState.showContentFilter) {
-                            Text(
-                                text = countLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = extendedColors.muted
-                            )
-                        }
-                    }
+                    Text(
+                        text = countLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = extendedColors.muted,
+                        maxLines = 1
+                    )
                 }
                 if (uiState.showContentFilter) {
                     Row(
@@ -376,15 +438,105 @@ fun LibraryScreen(
                     ) {
                         ContentFilterSegmentedBar(
                             selected = uiState.contentFilter,
-                            onSelect = onContentFilterChange
+                            hasMusicLibrary = uiState.hasMusicLibrary,
+                            onSelect = onContentFilterChange,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (uiState.contentFilter == LibraryContentFilter.MUSIC) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            MusicViewSubTabs(
+                                selected = uiState.musicViewMode,
+                                onSelect = onMusicViewModeChange
+                            )
+                        }
+                        if (isPodcastsTab) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            PodcastToolbarActions(
+                                isOnline = uiState.isOnline,
+                                onAddByUrl = {
+                                    onClearPodcastActionState()
+                                    showAddPodcastDialog = true
+                                },
+                                onImport = {
+                                    onClearPodcastActionState()
+                                    showImportPodcastDialog = true
+                                }
+                            )
+                        }
+                    }
+                }
+            } else {
+                PlexSearchField(
+                    query = uiState.searchQuery,
+                    onQueryChange = onSearchChange,
+                    placeholder = searchPlaceholder,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (uiState.showContentFilter) {
+                    // Full-width row so All / Books / Music / Podcasts are never clipped by countLabel
+                    ContentFilterSegmentedBar(
+                        selected = uiState.contentFilter,
+                        hasMusicLibrary = uiState.hasMusicLibrary,
+                        onSelect = onContentFilterChange,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (isPodcastsTab) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        PodcastToolbarActions(
+                            isOnline = uiState.isOnline,
+                            onAddByUrl = {
+                                onClearPodcastActionState()
+                                showAddPodcastDialog = true
+                            },
+                            onImport = {
+                                onClearPodcastActionState()
+                                showImportPodcastDialog = true
+                            }
                         )
                         Text(
                             text = countLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = extendedColors.muted
+                            color = extendedColors.muted,
+                            maxLines = 1
                         )
                     }
-                    if (uiState.contentFilter == LibraryContentFilter.MUSIC) {
+                } else {
+                    if (uiState.isOnline) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            SourceFilterSegmentedBar(
+                                selected = uiState.sourceFilter,
+                                onSelect = onSourceFilterChange
+                            )
+                            Text(
+                                text = countLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extendedColors.muted,
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Text(
+                                text = countLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extendedColors.muted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (uiState.showContentFilter && uiState.contentFilter == LibraryContentFilter.MUSIC) {
                         MusicViewSubTabs(
                             selected = uiState.musicViewMode,
                             onSelect = onMusicViewModeChange
@@ -567,7 +719,11 @@ fun LibraryScreen(
 
         // `.library-grid` or Empty State
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val isEmpty = if (isArtistsTopLevel) uiState.artists.isEmpty() else uiState.books.isEmpty()
+            val isEmpty = if (isArtistsTopLevel) {
+                uiState.artists.isEmpty()
+            } else {
+                uiState.books.isEmpty() && homePodcastTile == null && homeMusicTile == null
+            }
             if (isEmpty) {
                 LibraryEmptyState(
                     isOnline = uiState.isOnline,
@@ -579,6 +735,14 @@ fun LibraryScreen(
                     musicViewMode = uiState.musicViewMode,
                     onConnectPlex = onConnectPlex,
                     onAddLocal = { showAddLocalDialog = true },
+                    onAddPodcastByUrl = {
+                        onClearPodcastActionState()
+                        showAddPodcastDialog = true
+                    },
+                    onImportPodcasts = {
+                        onClearPodcastActionState()
+                        showImportPodcastDialog = true
+                    },
                     onClearFilters = {
                         onSearchChange("")
                         onSourceFilterChange(SourceFilter.ALL)
@@ -623,20 +787,73 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(gridSpacing),
                     verticalArrangement = Arrangement.spacedBy(gridSpacing)
                 ) {
+                    if (isPodcastsTab) {
+                        item(
+                            key = "podcast_now_playing_header",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            PodcastNowPlayingHeaderButton(
+                                items = uiState.podcastNowPlaying,
+                                isCurrentlyPlaying = playbackState.book?.isPodcastNowPlayingQueue == true,
+                                onOpen = onOpenPodcastNowPlaying,
+                                onPlayNext = { onPlayPodcastNowPlaying(0) }
+                            )
+                        }
+                    }
+                    if (homePodcastTile != null) {
+                        item(key = "home_podcasts_collage") {
+                            HomeCollectionCard(
+                                tile = homePodcastTile,
+                                fallbackIcon = Icons.Rounded.Podcasts,
+                                isCurrentlyPlaying = playbackState.book?.isPodcastItem == true,
+                                onClick = { onContentFilterChange(LibraryContentFilter.PODCASTS) },
+                                onQuickPlay = if (uiState.podcastNowPlaying.isNotEmpty()) {
+                                    { onPlayPodcastNowPlaying(0) }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    }
+                    if (homeMusicTile != null) {
+                        item(key = "home_music_collage") {
+                            HomeCollectionCard(
+                                tile = homeMusicTile,
+                                fallbackIcon = Icons.Rounded.LibraryMusic,
+                                isCurrentlyPlaying = playbackState.book?.isMusicOrPlaylist == true,
+                                onClick = { onContentFilterChange(LibraryContentFilter.MUSIC) },
+                                onQuickPlay = homeMusicTile.quickPlayBookId?.let { musicId ->
+                                    { onBookClick(musicId) }
+                                }
+                            )
+                        }
+                    }
                     items(uiState.books, key = { it.book.id }) { item ->
                         BookCard(
                             item = item,
                             downloadProgress = uiState.downloads[item.book.id],
                             isCurrentlyPlaying = playbackState.book?.id == item.book.id,
-                            onClick = { onBookClick(item.book.id) },
+                            onClick = {
+                                if (item.book.isPodcastItem) {
+                                    onSelectPodcast(item.book.id)
+                                } else {
+                                    onBookClick(item.book.id)
+                                }
+                            },
                             isOnline = uiState.isOnline,
                             onDownloadClick = { onDownloadBook(item.book.id, item.book.title) },
                             onCancelDownloadClick = { onCancelDownload(item.book.id) },
-                            onDeleteDownloadClick = { bookPendingDelete = item.book }
+                            onDeleteDownloadClick = { bookPendingDelete = item.book },
+                            podcastTileMeta = if (item.book.isPodcastItem) {
+                                uiState.podcastTileMeta[item.book.id]
+                            } else {
+                                null
+                            }
                         )
                     }
                 }
             }
+        }
         }
 
         // Persistent Mini-Player when a book or music item is loaded
@@ -860,6 +1077,37 @@ fun LibraryScreen(
             }
         )
     }
+
+    if (showAddPodcastDialog) {
+        PodcastAddByUrlDialog(
+            actionState = uiState.podcastActionState,
+            onSubmit = { url, user, pass ->
+                onAddPodcastByUrl(url, user, pass) {
+                    showAddPodcastDialog = false
+                }
+            },
+            onDismiss = {
+                onClearPodcastActionState()
+                showAddPodcastDialog = false
+            }
+        )
+    }
+
+    if (showImportPodcastDialog) {
+        PodcastImportDialog(
+            actionState = uiState.podcastActionState,
+            onPickOpmlFile = onPickOpmlFile,
+            onImportText = { content, user, pass ->
+                onImportPodcastText(content, user, pass) {
+                    showImportPodcastDialog = false
+                }
+            },
+            onDismiss = {
+                onClearPodcastActionState()
+                showImportPodcastDialog = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -979,18 +1227,24 @@ private fun SourceFilterSegmentedBar(
 @Composable
 private fun ContentFilterSegmentedBar(
     selected: LibraryContentFilter,
-    onSelect: (LibraryContentFilter) -> Unit
+    hasMusicLibrary: Boolean,
+    onSelect: (LibraryContentFilter) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val extendedColors = LocalPlexBookColors.current
 
-    val options = listOf(
-        Triple(LibraryContentFilter.ALL, "All", null),
-        Triple(LibraryContentFilter.AUDIOBOOKS, "Books", Icons.Rounded.Headphones),
-        Triple(LibraryContentFilter.MUSIC, "Music", Icons.Rounded.LibraryMusic)
-    )
+    val options = buildList {
+        add(Triple(LibraryContentFilter.ALL, "All", null))
+        add(Triple(LibraryContentFilter.AUDIOBOOKS, "Books", Icons.Rounded.Headphones))
+        if (hasMusicLibrary) {
+            add(Triple(LibraryContentFilter.MUSIC, "Music", Icons.Rounded.LibraryMusic))
+        }
+        add(Triple(LibraryContentFilter.PODCASTS, "Podcasts", Icons.Rounded.Podcasts))
+    }
 
     Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         options.forEach { (filter, label, icon) ->
@@ -1005,9 +1259,9 @@ private fun ContentFilterSegmentedBar(
                 )
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (icon != null) {
                         Icon(
@@ -1025,6 +1279,69 @@ private fun ContentFilterSegmentedBar(
                         color = if (isSelected) extendedColors.accentDark else MaterialTheme.colorScheme.onSurface
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PodcastToolbarActions(
+    isOnline: Boolean,
+    onAddByUrl: () -> Unit,
+    onImport: () -> Unit
+) {
+    val extendedColors = LocalPlexBookColors.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            onClick = onAddByUrl,
+            enabled = isOnline,
+            shape = RoundedCornerShape(20.dp),
+            color = extendedColors.accent
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RssFeed,
+                    contentDescription = null,
+                    tint = WarmLightText,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Add RSS URL",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = WarmLightText
+                )
+            }
+        }
+        Surface(
+            onClick = onImport,
+            enabled = isOnline,
+            shape = RoundedCornerShape(20.dp),
+            color = extendedColors.panel,
+            border = BorderStroke(1.dp, extendedColors.border)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FileUpload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Import",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }
@@ -1292,9 +1609,12 @@ private fun LibraryEmptyState(
     musicViewMode: MusicViewMode,
     onConnectPlex: () -> Unit,
     onAddLocal: () -> Unit,
+    onAddPodcastByUrl: () -> Unit = {},
+    onImportPodcasts: () -> Unit = {},
     onClearFilters: () -> Unit
 ) {
     val extendedColors = LocalPlexBookColors.current
+    val isPodcastsEmpty = contentFilter == LibraryContentFilter.PODCASTS
     val isPlaylistsEmpty = contentFilter == LibraryContentFilter.MUSIC && musicViewMode == MusicViewMode.PLAYLISTS
     val isArtistsEmpty = contentFilter == LibraryContentFilter.MUSIC && musicViewMode == MusicViewMode.ARTISTS
     val isAlbumsEmpty = contentFilter == LibraryContentFilter.MUSIC && musicViewMode == MusicViewMode.ALBUMS
@@ -1308,6 +1628,7 @@ private fun LibraryEmptyState(
     ) {
         Icon(
             imageVector = when {
+                isPodcastsEmpty -> Icons.Rounded.Podcasts
                 isPlaylistsEmpty -> Icons.AutoMirrored.Rounded.QueueMusic
                 isArtistsEmpty -> Icons.Rounded.Person
                 isAlbumsEmpty -> Icons.Rounded.Album
@@ -1320,13 +1641,15 @@ private fun LibraryEmptyState(
         Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = when {
+                isPodcastsEmpty && !isOnline -> "No downloaded podcasts"
+                isPodcastsEmpty -> "No podcasts yet"
                 isPlaylistsEmpty && !isOnline -> "No locally stored playlists"
                 isPlaylistsEmpty -> "No playlists found"
                 isArtistsEmpty -> "No matching artists"
                 isAlbumsEmpty -> "No matching albums"
                 hasSearchOrFilter -> "No matching audiobooks"
                 !isOnline -> "No locally stored audiobooks"
-                else -> "Your audiobook library is empty"
+                else -> "Your library is empty"
             },
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
@@ -1336,18 +1659,51 @@ private fun LibraryEmptyState(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = when {
+                isPodcastsEmpty && !isOnline -> "Connect to the internet to subscribe to podcasts or auto-download episodes."
+                isPodcastsEmpty -> "Add a podcast by RSS feed URL (with optional authentication) or import an OPML subscription list."
                 isPlaylistsEmpty && !isOnline -> "Download a Plex playlist while online to listen offline."
                 isPlaylistsEmpty -> "Create an audio playlist in Plex and tap refresh, or switch filters."
-                hasSearchOrFilter -> "Try clearing your search or switching source filters."
+                hasSearchOrFilter -> "Try clearing your search or switching filters."
                 !isOnline -> "Download Plex audiobooks while online or import local audio files to listen offline."
-                else -> "Connect your Plex Media Server or import local audio files and folders."
+                else -> "Connect your Plex Media Server, import local audio files, or subscribe to podcasts."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = extendedColors.muted,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(20.dp))
-        if (hasSearchOrFilter) {
+        if (isPodcastsEmpty) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onAddPodcastByUrl,
+                    enabled = isOnline,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = extendedColors.accent,
+                        contentColor = WarmLightText
+                    )
+                ) {
+                    Icon(Icons.Rounded.RssFeed, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add RSS URL", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onImportPodcasts,
+                    enabled = isOnline,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, extendedColors.border)
+                ) {
+                    Icon(
+                        Icons.Rounded.FileUpload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Import OPML", color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        } else if (hasSearchOrFilter) {
             OutlinedButton(
                 onClick = onClearFilters,
                 shape = RoundedCornerShape(8.dp),
@@ -1398,6 +1754,7 @@ private fun MiniPlayerBar(
     val book = playbackState.book ?: return
     val extendedColors = LocalPlexBookColors.current
     val isMusicMode = book.isMusicOrPlaylist
+    val isPodcastMode = book.isPodcastItem
 
     val musicInfo = if (isMusicMode) {
         resolveMusicTrackDisplayInfo(
@@ -1411,7 +1768,7 @@ private fun MiniPlayerBar(
         null
     }
 
-    val progress = if (isMusicMode) {
+    val progress = if (isMusicMode || isPodcastMode) {
         ChapterTimeCalculator.computeScrubberDisplay(
             state = playbackState,
             scope = ProgressScope.CURRENT_CHAPTER,
@@ -1422,8 +1779,16 @@ private fun MiniPlayerBar(
         (playbackState.totalBookPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
     }
 
-    val primaryTitle = musicInfo?.songTitle ?: book.title
-    val secondaryText = musicInfo?.subtitle ?: (playbackState.currentChapter?.title ?: book.author)
+    val primaryTitle = when {
+        musicInfo != null -> musicInfo.songTitle
+        isPodcastMode -> playbackState.currentTrack?.title?.takeIf { it.isNotBlank() } ?: book.title
+        else -> book.title
+    }
+    val secondaryText = when {
+        musicInfo != null -> musicInfo.subtitle
+        isPodcastMode -> book.title
+        else -> playbackState.currentChapter?.title ?: book.author
+    }
 
     Surface(
         color = extendedColors.panel,

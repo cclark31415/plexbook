@@ -73,7 +73,8 @@ object ChapterTimeCalculator {
         state: PlaybackState,
         preferredScope: ProgressScope
     ): ProgressScope {
-        return if (state.book?.isMusicOrPlaylist == true) {
+        val isSingleTrackScoped = state.book?.isMusicOrPlaylist == true || state.book?.isPodcastItem == true
+        return if (isSingleTrackScoped) {
             ProgressScope.CURRENT_CHAPTER
         } else {
             preferredScope
@@ -85,11 +86,11 @@ object ChapterTimeCalculator {
         scope: ProgressScope,
         timeDisplayMode: TimeDisplayMode
     ): ScrubberDisplayState {
-        val isMusicTrack = state.book?.isMusicOrPlaylist == true
+        val isSingleTrackScoped = state.book?.isMusicOrPlaylist == true || state.book?.isPodcastItem == true
         val effectiveScope = effectiveProgressScope(state, scope)
 
         val (elapsedMs, totalMs) = when {
-            isMusicTrack -> {
+            isSingleTrackScoped -> {
                 val duration = state.currentTrackDurationMs
                     .takeIf { it > 0L }
                     ?: state.currentTrack?.durationMs?.coerceAtLeast(0L)
@@ -155,7 +156,7 @@ object ChapterTimeCalculator {
         fraction: Float
     ): SeekTarget {
         val clamped = fraction.coerceIn(0f, 1f)
-        if (state.book?.isMusicOrPlaylist == true) {
+        if (state.book?.isMusicOrPlaylist == true || state.book?.isPodcastItem == true) {
             val dur = state.currentTrackDurationMs
                 .takeIf { it > 0L }
                 ?: state.currentTrack?.durationMs

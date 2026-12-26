@@ -3,20 +3,22 @@ package com.chrisclark.plexbook.download
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
-import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.chrisclark.plexbook.data.local.BookDao
+import com.chrisclark.plexbook.data.local.PodcastFeedDao
 import com.chrisclark.plexbook.data.local.TrackDao
 import com.chrisclark.plexbook.data.prefs.PreferencesRepository
+import com.chrisclark.plexbook.data.remote.PodcastAuthHeader
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
+import com.chrisclark.plexbook.domain.repository.PodcastRepository
 import com.chrisclark.plexbook.domain.util.DownloadCoordinator
 import com.chrisclark.plexbook.domain.util.PlexTrackDeduplication
+import com.chrisclark.plexbook.platform.currentEpochMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -34,7 +36,9 @@ import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class DownloadWorker(
     appContext: Context,
@@ -49,18 +53,22 @@ class DownloadWorker(
         const val KEY_TOTAL_TRACKS = "total_tracks"
         const val KEY_ERROR = "error"
         const val WORK_TAG = "plexbook_downloads"
+        const val SUMMARY_NOTIFICATION_ID = 4001
         private const val CHANNEL_ID = "plexbook_downloads_channel"
-        private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val PROGRESS_THROTTLE_MS = 500L
+        private const val NOTIFICATION_THROTTLE_MS = 1_200L
+
+        private val channelCreated = AtomicBoolean(false)
+        private val activeWorkerCount = AtomicInteger(0)
+        private val lastNotificationUpdateMs = AtomicLong(0L)
 
         /**
          * Shared OkHttpClient across all concurrent download workers and track transfers.
-         * Raises maxRequestsPerHost above OkHttp's default of 5 so up to 6+ simultaneous
-         * downloads from the same Plex server run at full concurrency.
          */
         private val sharedHttpClient: OkHttpClient by lazy {
             val dispatcher = Dispatcher().apply {
-                maxRequests = 32
-                maxRequestsPerHost = 12
+                maxRequests = 16
+                maxRequestsPerHost = 6
             }
             OkHttpClient.Builder()
                 .dispatcher(dispatcher)
@@ -72,23 +80,12 @@ class DownloadWorker(
     }
 
     private val libraryRepository: LibraryRepository by inject()
+    private val podcastRepository: PodcastRepository by inject()
     private val bookDao: BookDao by inject()
     private val trackDao: TrackDao by inject()
+    private val podcastFeedDao: PodcastFeedDao by inject()
     private val preferencesRepository: PreferencesRepository by inject()
     private val downloadCoordinator: DownloadCoordinator by inject()
-
-    override suspend fun getForegroundInfo(): ForegroundInfo {
-        val key = inputData.getString(KEY_TRACK_ID)?.takeIf { it.isNotBlank() }
-            ?: inputData.getString(KEY_BOOK_ID)
-            ?: "download"
-        ensureNotificationChannel()
-        return createForegroundInfo(
-            key = key,
-            title = "Downloading audio",
-            subtitle = "Preparing offline download...",
-            percent = 0
-        )
-    }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val bookId = inputData.getString(KEY_BOOK_ID) ?: return@withContext Result.failure(
@@ -121,7 +118,15 @@ class DownloadWorker(
         val safeFolderName = bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val bookDir = File(downloadsRoot, safeFolderName).apply { mkdirs() }
 
+        val podcastAuthHeader = if (book.isPodcastItem) {
+            val feed = podcastFeedDao.getFeedByBookId(bookId)
+            PodcastAuthHeader.buildBasicHeader(feed?.username, feed?.password)
+        } else {
+            null
+        }
+
         val notificationLabel = when {
+            book.isPodcastItem -> "Downloading podcast"
             requestedTrackId != null -> "Downloading song"
             book.isPlaylistItem -> "Downloading playlist"
             book.isMusicLibraryItem -> "Downloading album"
@@ -132,39 +137,31 @@ class DownloadWorker(
         } else {
             book.title
         }
-        val notificationKey = requestedTrackId ?: bookId
 
         ensureNotificationChannel()
-        val allowBackground = prefs.backgroundDownloadsEnabled
-        if (allowBackground) {
-            runCatching {
-                setForeground(
-                    createForegroundInfo(notificationKey, notificationLabel, notificationSubject, 0)
-                )
-            }
-        }
+        activeWorkerCount.incrementAndGet()
 
-        val wakeLock = if (allowBackground) acquireDownloadWakeLock() else null
-
-        // Index all currently downloaded Plex tracks by their canonical album-track key so the exact
-        // same song from the same album across albums & playlists links to a single shared file.
+        // Index downloaded Plex tracks for cross-album/playlist deduplication (skipped for podcasts)
         val existingByCanonicalKey = ConcurrentHashMap<String, File>()
-        for (existingTrack in trackDao.getAllDownloadedTracks()) {
-            val localPath = existingTrack.localUri?.takeIf { it.isNotBlank() } ?: continue
-            val file = File(localPath)
-            if (!file.isFile || file.length() <= 0L) continue
-            val key = PlexTrackDeduplication.canonicalKey(
-                bookId = existingTrack.bookId,
-                trackId = existingTrack.id,
-                streamUrl = existingTrack.streamUrl
-            ) ?: continue
-            existingByCanonicalKey.putIfAbsent(key, file)
+        if (!book.isPodcastItem) {
+            for (existingTrack in trackDao.getAllDownloadedTracks()) {
+                val localPath = existingTrack.localUri?.takeIf { it.isNotBlank() } ?: continue
+                val file = File(localPath)
+                if (!file.isFile || file.length() <= 0L) continue
+                val key = PlexTrackDeduplication.canonicalKey(
+                    bookId = existingTrack.bookId,
+                    trackId = existingTrack.id,
+                    streamUrl = existingTrack.streamUrl
+                ) ?: continue
+                existingByCanonicalKey.putIfAbsent(key, file)
+            }
         }
 
         val totalTracks = targetTracks.size
         val trackFractions = FloatArray(totalTracks)
         val completedTracks = AtomicInteger(0)
         val lastReportedPercent = AtomicInteger(-1)
+        val lastProgressPublishMs = AtomicLong(0L)
         val progressLock = Any()
 
         fun publishProgress(trackIdx: Int, fraction: Float, markCompleted: Boolean = false) {
@@ -179,8 +176,12 @@ class DownloadWorker(
                 overallFrac = (trackFractions.sum() / totalTracks.toFloat()).coerceIn(0f, 1f)
             }
             val pct = (overallFrac * 100).toInt()
-            if (markCompleted || pct != lastReportedPercent.get()) {
+            val now = SystemClock.elapsedRealtime()
+            val shouldPublishWorkProgress = markCompleted ||
+                (pct != lastReportedPercent.get() && (now - lastProgressPublishMs.get() >= PROGRESS_THROTTLE_MS))
+            if (shouldPublishWorkProgress) {
                 lastReportedPercent.set(pct)
+                lastProgressPublishMs.set(now)
                 setProgressAsync(
                     workDataOf(
                         KEY_BOOK_ID to bookId,
@@ -190,22 +191,27 @@ class DownloadWorker(
                         KEY_TOTAL_TRACKS to totalTracks
                     )
                 )
-                if (downloadCoordinator.isBackgroundDownloadsEnabled) {
-                    val titleText = if (totalTracks > 1) {
-                        "$notificationLabel ($completedCount/$totalTracks)"
-                    } else {
-                        notificationLabel
+            }
+
+            // Lightweight, heavily throttled summary notification via NotificationManager (never touches SystemForegroundService)
+            if (downloadCoordinator.isBackgroundDownloadsEnabled) {
+                val lastNotif = lastNotificationUpdateMs.get()
+                if (now - lastNotif >= NOTIFICATION_THROTTLE_MS &&
+                    lastNotificationUpdateMs.compareAndSet(lastNotif, now)
+                ) {
+                    val active = activeWorkerCount.get().coerceAtLeast(1)
+                    val titleText = when {
+                        active > 1 -> "Downloading $active items"
+                        totalTracks > 1 -> "$notificationLabel ($completedCount/$totalTracks)"
+                        else -> notificationLabel
                     }
-                    runCatching {
-                        setForegroundAsync(
-                            createForegroundInfo(notificationKey, titleText, notificationSubject, pct)
-                        )
-                    }
+                    postSummaryNotification(titleText, notificationSubject, if (active > 1) -1 else pct)
                 }
             }
         }
 
         var pausedForBackground = false
+        val downloadedAnyNewFile = AtomicBoolean(false)
         try {
             // 1. Pre-cache cover art locally for offline display if not already present
             var cachedCoverPath = book.cachedThumbPath
@@ -213,7 +219,7 @@ class DownloadWorker(
             if (!book.thumbUrl.isNullOrBlank() && (cachedCoverPath.isNullOrBlank() || !File(cachedCoverPath).exists())) {
                 downloadCoordinator.withFileLock("cover:${coverFile.absolutePath}") {
                     if (!coverFile.isFile || coverFile.length() <= 0L) {
-                        if (downloadFile(book.thumbUrl, coverFile, onProgress = null)) {
+                        if (downloadFile(book.thumbUrl, coverFile, authHeader = podcastAuthHeader, onProgress = null)) {
                             cachedCoverPath = coverFile.absolutePath
                         }
                     } else {
@@ -222,7 +228,7 @@ class DownloadWorker(
                 }
             }
 
-            // 2. Download target tracks concurrently up to the user's configured simultaneous limit
+            // 2. Download target tracks concurrently up to the global simultaneous limit (max 3)
             coroutineScope {
                 targetTracks.mapIndexed { idx, track ->
                     async(Dispatchers.IO) {
@@ -230,13 +236,23 @@ class DownloadWorker(
                             throw CancellationException("Cancelled")
                         }
 
-                        val ext = track.container?.lowercase()?.takeIf { it.isNotBlank() } ?: "m4b"
-                        val canonicalKey = PlexTrackDeduplication.canonicalKey(
-                            bookId = bookId,
-                            trackId = track.id,
-                            streamUrl = track.streamUrl
-                        )
-                        val legacyBookFile = File(bookDir, "track_${track.trackIndex.toString().padStart(3, '0')}.$ext")
+                        val ext = track.container?.lowercase()?.takeIf { it.isNotBlank() }
+                            ?: if (book.isPodcastItem) "mp3" else "m4b"
+                        val canonicalKey = if (book.isPodcastItem) {
+                            null
+                        } else {
+                            PlexTrackDeduplication.canonicalKey(
+                                bookId = bookId,
+                                trackId = track.id,
+                                streamUrl = track.streamUrl
+                            )
+                        }
+                        val legacyBookFile = if (book.isPodcastItem) {
+                            val safeTrackId = track.id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                            File(bookDir, "ep_$safeTrackId.$ext")
+                        } else {
+                            File(bookDir, "track_${track.trackIndex.toString().padStart(3, '0')}.$ext")
+                        }
                         val destFile = if (canonicalKey != null) {
                             File(sharedTracksDir, "$canonicalKey.$ext")
                         } else {
@@ -279,9 +295,8 @@ class DownloadWorker(
                         }
 
                         // Coordinate per-file deduplication across simultaneous playlists/albums
-                        // AND enforce the user's global simultaneous download limit.
+                        // AND enforce the user's global simultaneous download limit (max 3).
                         downloadCoordinator.withFileLock(lockKey) {
-                            // Double-check after acquiring file lock in case another concurrent playlist just finished it
                             val lockedExisting = findAlreadyDownloadedFile()
                             if (lockedExisting != null) {
                                 if (track.localUri != lockedExisting.absolutePath) {
@@ -298,7 +313,11 @@ class DownloadWorker(
                                 if (isStopped) {
                                     throw CancellationException("Cancelled")
                                 }
-                                val success = downloadFile(streamUrl, destFile) { fileFrac ->
+                                val success = downloadFile(
+                                    url = streamUrl,
+                                    destFile = destFile,
+                                    authHeader = podcastAuthHeader
+                                ) { fileFrac ->
                                     publishProgress(idx, fileFrac)
                                 }
                                 if (!success) {
@@ -309,6 +328,12 @@ class DownloadWorker(
                                     throw IllegalStateException("Failed downloading track ${track.trackIndex + 1}")
                                 }
                                 trackDao.updateLocalUri(track.id, destFile.absolutePath)
+                                downloadedAnyNewFile.set(true)
+                                if (book.isPodcastItem && !track.isArchived && !track.isFinished) {
+                                    val completedAt = currentEpochMillis()
+                                    podcastRepository.addEpisodeToNowPlaying(bookId, track.id, completedAt)
+                                    podcastFeedDao.updateLastDownloadedAt(bookId, completedAt)
+                                }
                                 if (canonicalKey != null) {
                                     existingByCanonicalKey[canonicalKey] = destFile
                                 }
@@ -325,6 +350,9 @@ class DownloadWorker(
                 folderPath = bookDir.absolutePath,
                 cachedThumbPath = cachedCoverPath
             )
+            if (book.isPodcastItem && downloadedAnyNewFile.get()) {
+                podcastFeedDao.updateLastDownloadedAt(bookId, currentEpochMillis())
+            }
 
             setProgress(
                 workDataOf(
@@ -342,9 +370,6 @@ class DownloadWorker(
                 )
             )
         } catch (t: Throwable) {
-            // Preserve any tracks that already finished downloading cleanly so resuming
-            // skips them instead of starting over from zero; incomplete .part files are
-            // already deleted inside downloadFile().
             val remainingLocalTracks = runCatching {
                 trackDao.getTracksForBook(bookId).count { !it.localUri.isNullOrBlank() }
             }.getOrDefault(0)
@@ -380,10 +405,9 @@ class DownloadWorker(
                 )
             }
         } finally {
-            runCatching {
-                if (wakeLock?.isHeld == true) {
-                    wakeLock.release()
-                }
+            if (activeWorkerCount.decrementAndGet() <= 0) {
+                activeWorkerCount.set(0)
+                cancelSummaryNotification()
             }
         }
     }
@@ -391,9 +415,14 @@ class DownloadWorker(
     private fun downloadFile(
         url: String,
         destFile: File,
+        authHeader: String? = null,
         onProgress: ((Float) -> Unit)?
     ): Boolean {
-        val request = Request.Builder().url(url).build()
+        val requestBuilder = Request.Builder().url(url)
+        if (!authHeader.isNullOrBlank()) {
+            requestBuilder.header("Authorization", authHeader)
+        }
+        val request = requestBuilder.build()
         val tempFile = File(destFile.parentFile, "${destFile.name}.${UUID.randomUUID()}.part")
         return try {
             sharedHttpClient.newCall(request).execute().use { response ->
@@ -428,48 +457,40 @@ class DownloadWorker(
         }
     }
 
-    private fun acquireDownloadWakeLock(): PowerManager.WakeLock? {
-        return runCatching {
-            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PlexBook:BackgroundDownload").apply {
-                setReferenceCounted(false)
-                acquire(WAKELOCK_TIMEOUT_MS)
-            }
-        }.getOrNull()
-    }
-
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Offline Downloads",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            nm.createNotificationChannel(channel)
+        if (channelCreated.compareAndSet(false, true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Offline Downloads",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+                nm.createNotificationChannel(channel)
+            }
         }
     }
 
-    private fun createForegroundInfo(
-        key: String,
-        title: String,
-        subtitle: String,
-        percent: Int
-    ): ForegroundInfo {
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(subtitle)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setProgress(100, percent.coerceIn(0, 100), percent == 0)
-            .build()
+    private fun postSummaryNotification(title: String, subtitle: String, percent: Int) {
+        runCatching {
+            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(subtitle)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setProgress(100, percent.coerceIn(0, 100), percent < 0 || percent == 0)
+                .build()
+            nm.notify(SUMMARY_NOTIFICATION_ID, notification)
+        }
+    }
 
-        val notificationId = 4000 + (key.hashCode() and 0x0FFF)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(notificationId, notification)
+    private fun cancelSummaryNotification() {
+        runCatching {
+            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(SUMMARY_NOTIFICATION_ID)
         }
     }
 }

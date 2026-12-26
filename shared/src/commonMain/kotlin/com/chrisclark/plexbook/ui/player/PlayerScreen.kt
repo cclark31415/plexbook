@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.AlertDialog
@@ -394,6 +395,8 @@ fun PlayerScreen(
                                 } else {
                                     BookHeaderMeta(
                                         book = book,
+                                        currentEpisodeTitle = if (book.isPodcastItem) playback.currentTrack?.title else null,
+                                        currentEpisodeDownloaded = uiState.currentTrackWithLiveDownload?.isDownloaded == true,
                                         downloadedTrackCount = uiState.downloadedTrackCount,
                                         totalTrackCount = uiState.effectiveTracks.size,
                                         areAllTracksDownloaded = uiState.areAllTracksDownloaded,
@@ -555,6 +558,8 @@ fun PlayerScreen(
                             } else {
                                 BookHeaderMeta(
                                     book = book,
+                                    currentEpisodeTitle = if (book.isPodcastItem) playback.currentTrack?.title else null,
+                                    currentEpisodeDownloaded = uiState.currentTrackWithLiveDownload?.isDownloaded == true,
                                     downloadedTrackCount = uiState.downloadedTrackCount,
                                     totalTrackCount = uiState.effectiveTracks.size,
                                     areAllTracksDownloaded = uiState.areAllTracksDownloaded,
@@ -670,6 +675,8 @@ fun PlayerScreen(
                             } else {
                                 BookHeaderMeta(
                                     book = book,
+                                    currentEpisodeTitle = if (book.isPodcastItem) playback.currentTrack?.title else null,
+                                    currentEpisodeDownloaded = uiState.currentTrackWithLiveDownload?.isDownloaded == true,
                                     downloadedTrackCount = uiState.downloadedTrackCount,
                                     totalTrackCount = uiState.effectiveTracks.size,
                                     areAllTracksDownloaded = uiState.areAllTracksDownloaded,
@@ -950,7 +957,11 @@ private fun ArtworkOrSpectrumBox(
                 )
             } else {
                 Icon(
-                    imageVector = if (book.isMusicOrPlaylist) Icons.Rounded.MusicNote else Icons.Rounded.Headphones,
+                    imageVector = when {
+                        book.isPodcastItem -> Icons.Rounded.Podcasts
+                        book.isMusicOrPlaylist -> Icons.Rounded.MusicNote
+                        else -> Icons.Rounded.Headphones
+                    },
                     contentDescription = null,
                     tint = extendedColors.muted.copy(alpha = 0.45f),
                     modifier = Modifier.size(64.dp)
@@ -1619,17 +1630,22 @@ private fun BookHeaderMeta(
     isWide: Boolean,
     textAlign: TextAlign,
     onPromptDeleteDownload: () -> Unit,
-    isLargePhone: Boolean = false
+    isLargePhone: Boolean = false,
+    currentEpisodeTitle: String? = null,
+    currentEpisodeDownloaded: Boolean = false
 ) {
     val extendedColors = LocalPlexBookColors.current
     val alignment = if (textAlign == TextAlign.Center) Alignment.CenterHorizontally else Alignment.Start
+    val isPodcastEpisode = book.isPodcastItem && !currentEpisodeTitle.isNullOrBlank()
+    val headline = if (isPodcastEpisode) currentEpisodeTitle else book.title
+    val subheadline = if (isPodcastEpisode) book.title else book.author
 
     Column(
         horizontalAlignment = alignment,
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
-            text = book.title,
+            text = headline,
             style = MaterialTheme.typography.titleLarge.copy(
                 fontSize = when {
                     isWide -> 24.sp
@@ -1650,7 +1666,7 @@ private fun BookHeaderMeta(
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = book.author,
+            text = subheadline,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontSize = when {
                     isWide -> 16.sp
@@ -1658,7 +1674,7 @@ private fun BookHeaderMeta(
                     else -> 14.sp
                 }
             ),
-            color = extendedColors.muted,
+            color = if (isPodcastEpisode) extendedColors.accentDark else extendedColors.muted,
             textAlign = textAlign,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1669,6 +1685,7 @@ private fun BookHeaderMeta(
             downloadedTrackCount = downloadedTrackCount,
             totalTrackCount = totalTrackCount,
             areAllTracksDownloaded = areAllTracksDownloaded,
+            currentEpisodeDownloaded = currentEpisodeDownloaded,
             onPromptDeleteDownload = onPromptDeleteDownload
         )
     }
@@ -1678,6 +1695,7 @@ private fun BookHeaderMeta(
  * Matches `.player-source-badge` in plexbook_capacitor:
  * - Downloaded Plex: green translucent pill ("DOWNLOADED • PLAYING LOCALLY" or "X/Y SONGS DOWNLOADED"), clickable to delete
  * - Streaming Plex: amber translucent pill ("STREAMING FROM PLEX")
+ * - Podcast: green ("PODCAST • OFFLINE") or amber ("PODCAST • STREAMING")
  * - Local file: subtle neutral pill ("LOCAL FILE")
  */
 @Composable
@@ -1686,7 +1704,8 @@ private fun PlayerSourceBadge(
     downloadedTrackCount: Int,
     totalTrackCount: Int,
     areAllTracksDownloaded: Boolean,
-    onPromptDeleteDownload: () -> Unit
+    onPromptDeleteDownload: () -> Unit,
+    currentEpisodeDownloaded: Boolean = false
 ) {
     val extendedColors = LocalPlexBookColors.current
     val hasPartialDownloads = totalTrackCount > 1 &&
@@ -1694,6 +1713,29 @@ private fun PlayerSourceBadge(
         !areAllTracksDownloaded
 
     when {
+        book.source == BookSource.PODCAST -> {
+            val isOffline = currentEpisodeDownloaded
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = if (isOffline) extendedColors.downloadedBadgeBg else extendedColors.accentLight,
+                border = BorderStroke(
+                    1.dp,
+                    if (isOffline) extendedColors.downloadedBadgeBorder else extendedColors.accent
+                )
+            ) {
+                Text(
+                    text = if (isOffline) "PODCAST • OFFLINE" else "PODCAST • STREAMING",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = if (isOffline) extendedColors.downloadedText else extendedColors.accentDark,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+
         book.source == BookSource.LOCAL -> {
             Surface(
                 shape = RoundedCornerShape(20.dp),

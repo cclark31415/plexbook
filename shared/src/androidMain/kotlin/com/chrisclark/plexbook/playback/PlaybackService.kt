@@ -29,7 +29,9 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import com.chrisclark.plexbook.data.local.PodcastFeedDao
 import com.chrisclark.plexbook.data.prefs.PreferencesRepository
+import com.chrisclark.plexbook.data.remote.PodcastAuthHeader
 import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.PlaybackState
@@ -37,6 +39,7 @@ import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.model.resolveMusicTrackDisplayInfo
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
 import com.chrisclark.plexbook.domain.repository.PlaybackRepository
+import com.chrisclark.plexbook.domain.repository.PodcastRepository
 import com.chrisclark.plexbook.domain.util.ChapterTimeCalculator
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -180,6 +183,8 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     private val libraryRepository: LibraryRepository by inject()
     private val playbackRepository: PlaybackRepository by inject()
     private val preferencesRepository: PreferencesRepository by inject()
+    private val podcastFeedDao: PodcastFeedDao by inject()
+    private val podcastRepository: PodcastRepository by inject()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -190,8 +195,14 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     private var activeBook: Book? = null
     private var activeTracks: List<Track> = emptyList()
     private var activeChapters: List<Chapter> = emptyList()
+    private var nowPlayingBooksById: Map<String, Book> = emptyMap()
+    private var nowPlayingAuthByBookId: Map<String, String?> = emptyMap()
     private var lastChapterIndex: Int = -1
     private var lastSavedAtMs: Long = 0L
+    private var activePodcastTrackIndex: Int = -1
+    private val handledFinishedPodcastTrackIds = mutableSetOf<String>()
+    @Volatile
+    private var activePodcastAuthHeader: String? = null
 
     private val rewindCommand = SessionCommand(ACTION_REWIND_30, Bundle.EMPTY)
     private val forwardCommand = SessionCommand(ACTION_FORWARD_30, Bundle.EMPTY)
@@ -219,6 +230,16 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
 
         val okHttpClient = OkHttpClient.Builder()
             .followRedirects(true)
+            .addInterceptor { chain ->
+                val auth = activePodcastAuthHeader
+                val original = chain.request()
+                val req = if (!auth.isNullOrBlank() && original.header("Authorization").isNullOrBlank()) {
+                    original.newBuilder().header("Authorization", auth).build()
+                } else {
+                    original
+                }
+                chain.proceed(req)
+            }
             .build()
         val httpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
         val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
@@ -270,7 +291,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     }
 
     private fun isCurrentBookAudiobook(): Boolean {
-        return activeBook?.isAudiobookLibraryItem ?: true
+        return activeBook?.isSpokenWord ?: true
     }
 
     private fun buildMediaButtonPreferencesForCurrentBook(): ImmutableList<CommandButton> {
@@ -367,6 +388,13 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
                 persistPosition(finished = true)
+                val book = activeBook
+                val endedTrackIdx = player?.currentMediaItemIndex ?: activePodcastTrackIndex
+                if (book?.isPodcastItem == true) {
+                    activeTracks.getOrNull(endedTrackIdx)?.let { finishedTrack ->
+                        triggerPodcastEpisodeFinished(finishedTrack.bookId, finishedTrack.id)
+                    }
+                }
                 SpectrumDataBus.clear()
             } else if (playbackState == Player.STATE_READY) {
                 SpectrumDataBus.setPlaying(player?.isPlaying == true)
@@ -376,6 +404,17 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val previousTrackIndex = activePodcastTrackIndex
+            val newTrackIndex = player?.currentMediaItemIndex ?: -1
+            activePodcastTrackIndex = newTrackIndex
+            updateAuthHeaderForTrack(activeBook, activeTracks.getOrNull(newTrackIndex))
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                val book = activeBook
+                if (book?.isPodcastItem == true && previousTrackIndex in activeTracks.indices) {
+                    val finishedTrack = activeTracks[previousTrackIndex]
+                    triggerPodcastEpisodeFinished(finishedTrack.bookId, finishedTrack.id)
+                }
+            }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                 persistPosition(finished = false)
             }
@@ -432,20 +471,48 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         }
     }
 
+    private fun resolveShowBook(book: Book, track: Track?): Book {
+        if (!book.isPodcastNowPlayingQueue || track == null) return book
+        return nowPlayingBooksById[track.bookId] ?: book
+    }
+
+    private fun resolveDisplayBook(book: Book?, track: Track?): Book? {
+        if (book == null || !book.isPodcastNowPlayingQueue || track == null) return book
+        val show = nowPlayingBooksById[track.bookId] ?: return book
+        return book.copy(
+            title = show.title,
+            author = show.author,
+            thumbUrl = show.thumbUrl,
+            cachedThumbPath = show.cachedThumbPath
+        )
+    }
+
+    private fun updateAuthHeaderForTrack(book: Book?, track: Track?) {
+        if (book == null || !book.isPodcastItem) {
+            activePodcastAuthHeader = null
+            return
+        }
+        if (book.isPodcastNowPlayingQueue) {
+            activePodcastAuthHeader = track?.let { nowPlayingAuthByBookId[it.bookId] }
+        }
+    }
+
     private fun syncPlaybackState(updateChapterMetadata: Boolean) {
         val p = player ?: return
         val book = activeBook
         val trackIdx = p.currentMediaItemIndex.coerceAtLeast(0)
         val posMs = p.currentPosition.coerceAtLeast(0L)
+        val currentTrack = activeTracks.getOrNull(trackIdx)
         val durMs = p.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-            ?: activeTracks.getOrNull(trackIdx)?.durationMs
+            ?: currentTrack?.durationMs
             ?: 0L
 
         val chapterIdx = ChapterTimeCalculator.findChapterIndex(activeChapters, trackIdx, posMs)
+        val displayBook = resolveDisplayBook(book, currentTrack)
 
         PlaybackStateHolder.set(
             PlaybackState(
-                book = book,
+                book = displayBook,
                 tracks = activeTracks,
                 chapters = activeChapters,
                 currentTrackIndex = trackIdx,
@@ -476,7 +543,8 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         val chapter = activeChapters.getOrNull(chapterIndex)
         val track = activeTracks.getOrNull(trackIndex)
         val currentItem = p.getMediaItemAt(trackIndex)
-        val artUri = resolveArtworkUri(book)
+        val showBook = resolveShowBook(book, track)
+        val artUri = resolveArtworkUri(showBook)
         val updatedMetadata = if (book.isMusicOrPlaylist) {
             val musicInfo = resolveMusicTrackDisplayInfo(
                 book = book,
@@ -492,6 +560,17 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 .setArtist(musicInfo.artistName)
                 .setAlbumTitle(musicInfo.collectionName)
                 .setDescription(musicInfo.subtitle)
+                .apply { if (artUri != null) setArtworkUri(artUri) }
+                .build()
+        } else if (book.isPodcastItem) {
+            val epTitle = track?.title?.takeIf { it.isNotBlank() } ?: chapter?.title ?: showBook.title
+            currentItem.mediaMetadata.buildUpon()
+                .setTitle(epTitle)
+                .setDisplayTitle(epTitle)
+                .setSubtitle(showBook.title)
+                .setArtist(showBook.author.ifBlank { showBook.title })
+                .setAlbumTitle(showBook.title)
+                .setDescription(showBook.title)
                 .apply { if (artUri != null) setArtworkUri(artUri) }
                 .build()
         } else {
@@ -517,23 +596,44 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         p.replaceMediaItem(trackIndex, updatedItem)
     }
 
+    private fun triggerPodcastEpisodeFinished(bookId: String, trackId: String) {
+        if (!handledFinishedPodcastTrackIds.add(trackId)) return
+        serviceScope.launch(Dispatchers.IO) {
+            podcastRepository.handleEpisodeFinished(bookId, trackId)
+        }
+    }
+
     private fun persistPosition(finished: Boolean) {
         val p = player ?: return
         val book = activeBook ?: return
         val trackIdx = p.currentMediaItemIndex.coerceAtLeast(0)
         val posMs = p.currentPosition.coerceAtLeast(0L)
+        val trackDur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+            ?: activeTracks.getOrNull(trackIdx)?.durationMs
+            ?: 0L
         val fallbackDur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: book.totalDurationMs
         val tracksSnapshot = activeTracks
         lastSavedAtMs = System.currentTimeMillis()
         serviceScope.launch(Dispatchers.IO) {
-            playbackRepository.savePosition(
-                bookId = book.id,
-                trackIndex = trackIdx,
-                positionMs = posMs,
-                tracks = tracksSnapshot,
-                fallbackDurationMs = fallbackDur,
-                finished = finished
-            )
+            if (!book.isPodcastNowPlayingQueue) {
+                playbackRepository.savePosition(
+                    bookId = book.id,
+                    trackIndex = trackIdx,
+                    positionMs = posMs,
+                    tracks = tracksSnapshot,
+                    fallbackDurationMs = fallbackDur,
+                    finished = finished
+                )
+            }
+            if (book.isPodcastItem) {
+                val track = tracksSnapshot.getOrNull(trackIdx)
+                if (track != null) {
+                    podcastRepository.saveEpisodePosition(track.id, posMs)
+                    if (!finished && trackDur >= 10_000L && posMs >= (trackDur * 0.985).toLong()) {
+                        triggerPodcastEpisodeFinished(track.bookId, track.id)
+                    }
+                }
+            }
         }
     }
 
@@ -547,14 +647,20 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         lastSavedAtMs = System.currentTimeMillis()
         runBlocking(Dispatchers.IO) {
             withTimeoutOrNull(1_500L) {
-                playbackRepository.savePosition(
-                    bookId = book.id,
-                    trackIndex = trackIdx,
-                    positionMs = posMs,
-                    tracks = tracksSnapshot,
-                    fallbackDurationMs = fallbackDur,
-                    finished = false
-                )
+                if (!book.isPodcastNowPlayingQueue) {
+                    playbackRepository.savePosition(
+                        bookId = book.id,
+                        trackIndex = trackIdx,
+                        positionMs = posMs,
+                        tracks = tracksSnapshot,
+                        fallbackDurationMs = fallbackDur,
+                        finished = false
+                    )
+                } else {
+                    tracksSnapshot.getOrNull(trackIdx)?.let { track ->
+                        podcastRepository.saveEpisodePosition(track.id, posMs)
+                    }
+                }
             }
         }
     }
@@ -578,17 +684,48 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         activeTracks = details.tracks
         activeChapters = details.chapters
         lastChapterIndex = -1
+        handledFinishedPodcastTrackIds.clear()
+        if (details.book.isPodcastNowPlayingQueue) {
+            val uniqueBookIds = details.tracks.map { it.bookId }.distinct()
+            val booksMap = mutableMapOf<String, Book>()
+            val authMap = mutableMapOf<String, String?>()
+            for (showId in uniqueBookIds) {
+                libraryRepository.getBookById(showId)?.let { booksMap[showId] = it }
+                val feed = podcastFeedDao.getFeedByBookId(showId)
+                authMap[showId] = PodcastAuthHeader.buildBasicHeader(feed?.username, feed?.password)
+            }
+            nowPlayingBooksById = booksMap
+            nowPlayingAuthByBookId = authMap
+        } else {
+            nowPlayingBooksById = emptyMap()
+            nowPlayingAuthByBookId = emptyMap()
+            activePodcastAuthHeader = if (details.book.isPodcastItem) {
+                val feed = podcastFeedDao.getFeedByBookId(details.book.id)
+                PodcastAuthHeader.buildBasicHeader(feed?.username, feed?.password)
+            } else {
+                null
+            }
+        }
         updateMediaButtonPreferencesForActiveBook()
 
         val startTrack = (requestedTrackIndex ?: details.position?.trackIndex ?: 0)
             .coerceIn(0, details.tracks.lastIndex)
-        val startPos = (requestedPositionMs ?: details.position?.positionMs ?: 0L).coerceAtLeast(0L)
+        activePodcastTrackIndex = startTrack
+        updateAuthHeaderForTrack(details.book, details.tracks.getOrNull(startTrack))
+        val startPos = when {
+            requestedPositionMs != null -> requestedPositionMs.coerceAtLeast(0L)
+            details.book.isPodcastNowPlayingQueue ->
+                details.tracks.getOrNull(startTrack)?.positionMs?.coerceAtLeast(0L) ?: 0L
+            details.book.isPodcastItem && requestedTrackIndex != null ->
+                details.tracks.getOrNull(startTrack)?.positionMs?.coerceAtLeast(0L) ?: 0L
+            else -> (details.position?.positionMs ?: 0L).coerceAtLeast(0L)
+        }
 
         val initialChapterIdx = ChapterTimeCalculator.findChapterIndex(activeChapters, startTrack, startPos)
         val mediaItems = buildMediaItemsForBook(details.book, details.tracks, activeChapters, initialChapterIdx)
         if (mediaItems.isEmpty()) return false
 
-        val effectiveSpeed = if (details.book.isAudiobookLibraryItem) {
+        val effectiveSpeed = if (details.book.isSpokenWord) {
             preferencesRepository.preferences.first().playbackSpeed
         } else {
             1.0f
@@ -603,15 +740,17 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         val fallbackDur = details.book.totalDurationMs.takeIf { it > 0L }
             ?: details.tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
         lastSavedAtMs = System.currentTimeMillis()
-        serviceScope.launch(Dispatchers.IO) {
-            playbackRepository.savePosition(
-                bookId = details.book.id,
-                trackIndex = startTrack,
-                positionMs = startPos,
-                tracks = details.tracks,
-                fallbackDurationMs = fallbackDur,
-                finished = false
-            )
+        if (!details.book.isPodcastNowPlayingQueue) {
+            serviceScope.launch(Dispatchers.IO) {
+                playbackRepository.savePosition(
+                    bookId = details.book.id,
+                    trackIndex = startTrack,
+                    positionMs = startPos,
+                    tracks = details.tracks,
+                    fallbackDurationMs = fallbackDur,
+                    finished = false
+                )
+            }
         }
         return true
     }
@@ -622,11 +761,13 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         chapters: List<Chapter>,
         activeChapterIndex: Int
     ): List<MediaItem> {
-        val artUri = resolveArtworkUri(book)
+        val defaultArtUri = resolveArtworkUri(book)
         val initialChapter = chapters.getOrNull(activeChapterIndex)
         return tracks.mapIndexedNotNull { index, track ->
             val playable = track.playableUri ?: return@mapIndexedNotNull null
             val uri = if (playable.startsWith("/")) Uri.fromFile(File(playable)) else Uri.parse(playable)
+            val showBook = resolveShowBook(book, track)
+            val artUri = if (book.isPodcastNowPlayingQueue) resolveArtworkUri(showBook) else defaultArtUri
             val metadata = if (book.isMusicOrPlaylist) {
                 val trackChapter = chapters.firstOrNull { it.trackIndex == index }
                 val musicInfo = resolveMusicTrackDisplayInfo(
@@ -648,6 +789,21 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                     .setIsBrowsable(false)
                     .setIsPlayable(true)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .apply { if (artUri != null) setArtworkUri(artUri) }
+                    .build()
+            } else if (book.isPodcastItem) {
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setDisplayTitle(track.title)
+                    .setSubtitle(showBook.title)
+                    .setArtist(showBook.author.ifBlank { showBook.title })
+                    .setAlbumTitle(showBook.title)
+                    .setDescription(track.description ?: showBook.title)
+                    .setTrackNumber(index + 1)
+                    .setTotalTrackCount(tracks.size)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
                     .apply { if (artUri != null) setArtworkUri(artUri) }
                     .build()
             } else {
@@ -846,6 +1002,9 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                     activeBook = null
                     activeTracks = emptyList()
                     activeChapters = emptyList()
+                    nowPlayingBooksById = emptyMap()
+                    nowPlayingAuthByBookId = emptyMap()
+                    activePodcastAuthHeader = null
                     lastChapterIndex = -1
                     updateMediaButtonPreferencesForActiveBook()
                     PlaybackStateHolder.set(PlaybackState())

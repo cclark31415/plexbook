@@ -22,6 +22,8 @@ import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
 import coil3.request.crossfade
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
+import com.chrisclark.plexbook.domain.model.SavedAppRoute
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
 import com.chrisclark.plexbook.ui.library.LibraryScreen
 import com.chrisclark.plexbook.ui.library.LibraryViewModel
@@ -33,17 +35,14 @@ import com.chrisclark.plexbook.ui.theme.PlexBookTheme
 import okio.FileSystem
 import org.koin.compose.viewmodel.koinViewModel
 
-enum class PlexBookRoute {
-    LIBRARY,
-    PLAYER,
-    PREFERENCES
-}
+typealias PlexBookRoute = SavedAppRoute
 
 @Composable
 fun PlexBookApp(
     layoutInfo: AdaptiveLayoutInfo = AdaptiveLayoutInfo(),
     onPickLocalFiles: () -> Unit = {},
     onPickLocalFolder: () -> Unit = {},
+    onPickOpmlFile: () -> Unit = {},
     onThemeChanged: (isDark: Boolean) -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {},
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> }
@@ -69,33 +68,43 @@ fun PlexBookApp(
     val prefsState by preferencesViewModel.uiState.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val hasActiveBookInitially = playerState.playbackState.book != null
-    var activeRoute by rememberSaveable {
-        mutableStateOf(
-            if (hasActiveBookInitially) PlexBookRoute.PLAYER else PlexBookRoute.LIBRARY
-        )
-    }
-    var startupRestored by rememberSaveable { mutableStateOf(hasActiveBookInitially) }
+    var activeRoute by rememberSaveable { mutableStateOf(PlexBookRoute.LIBRARY) }
+    var startupRestored by rememberSaveable { mutableStateOf(false) }
     var isCheckingStartupRestore by remember { mutableStateOf(!startupRestored) }
 
     LaunchedEffect(Unit) {
         if (!startupRestored) {
-            val restored = playerViewModel.restoreLastPlayedBookIfAvailable()
-            startupRestored = true
-            if (restored) {
-                activeRoute = PlexBookRoute.PLAYER
+            val savedRoute = libraryViewModel.restoreSavedViewState()
+            val restoredPlayback = playerViewModel.restoreLastPlayedBookIfAvailable()
+            activeRoute = when (savedRoute) {
+                PlexBookRoute.PLAYER -> if (restoredPlayback) PlexBookRoute.PLAYER else PlexBookRoute.LIBRARY
+                PlexBookRoute.LIBRARY -> PlexBookRoute.LIBRARY
+                PlexBookRoute.PREFERENCES -> PlexBookRoute.PREFERENCES
             }
+            startupRestored = true
             isCheckingStartupRestore = false
         }
     }
 
+    LaunchedEffect(activeRoute, startupRestored) {
+        if (startupRestored) {
+            libraryViewModel.persistAppRoute(activeRoute)
+        }
+    }
+
     backHandler(
-        activeRoute != PlexBookRoute.LIBRARY || libraryState.selectedArtistName != null
+        activeRoute != PlexBookRoute.LIBRARY ||
+            libraryState.selectedArtistName != null ||
+            libraryState.selectedPodcast != null ||
+            libraryState.showPodcastNowPlaying
     ) {
-        if (activeRoute != PlexBookRoute.LIBRARY) {
-            activeRoute = PlexBookRoute.LIBRARY
-        } else if (libraryState.selectedArtistName != null) {
-            libraryViewModel.selectArtist(null)
+        when {
+            activeRoute != PlexBookRoute.LIBRARY -> activeRoute = PlexBookRoute.LIBRARY
+            libraryState.showPodcastNowPlaying -> libraryViewModel.closePodcastNowPlaying()
+            libraryState.selectedPodcast != null && libraryState.isPodcastSelectionMode ->
+                libraryViewModel.exitPodcastSelectionMode()
+            libraryState.selectedPodcast != null -> libraryViewModel.selectPodcast(null)
+            libraryState.selectedArtistName != null -> libraryViewModel.selectArtist(null)
         }
     }
 
@@ -177,7 +186,55 @@ fun PlexBookApp(
                                 onDeleteDownload = libraryViewModel::deleteDownloadedBook,
                                 onDownloadArtist = libraryViewModel::downloadArtist,
                                 onCancelArtistDownloads = libraryViewModel::cancelArtistDownloads,
-                                onDeleteArtistDownloads = libraryViewModel::deleteArtistDownloads
+                                onDeleteArtistDownloads = libraryViewModel::deleteArtistDownloads,
+                                onSelectPodcast = libraryViewModel::selectPodcast,
+                                onToggleShowArchivedEpisodes = libraryViewModel::setShowArchivedPodcastEpisodes,
+                                onPlayPodcastEpisode = { bookId, trackIndex ->
+                                    startupRestored = true
+                                    playerViewModel.openBook(
+                                        bookId = bookId,
+                                        autoPlay = true,
+                                        startTrackIndex = trackIndex
+                                    )
+                                    activeRoute = PlexBookRoute.PLAYER
+                                },
+                                onAddPodcastByUrl = { url, user, pass, onSuccess ->
+                                    libraryViewModel.addPodcastByUrl(url, user, pass) {
+                                        onSuccess()
+                                    }
+                                },
+                                onPickOpmlFile = onPickOpmlFile,
+                                onImportPodcastText = { content, user, pass, onComplete ->
+                                    libraryViewModel.importPodcastOpmlText(content, user, pass, onComplete)
+                                },
+                                onClearPodcastActionState = libraryViewModel::clearPodcastActionState,
+                                onRefreshPodcast = libraryViewModel::refreshPodcast,
+                                onUnsubscribePodcast = libraryViewModel::unsubscribePodcast,
+                                onDownloadPodcastEpisode = libraryViewModel::downloadPodcastEpisode,
+                                onCancelPodcastEpisodeDownload = libraryViewModel::cancelPodcastEpisodeDownload,
+                                onDeletePodcastEpisodeDownload = libraryViewModel::deletePodcastEpisodeDownload,
+                                onTogglePodcastEpisodeArchived = libraryViewModel::setPodcastEpisodeArchived,
+                                onMarkPodcastEpisodeFinished = libraryViewModel::markPodcastEpisodeFinished,
+                                onEnterPodcastSelectionMode = libraryViewModel::enterPodcastSelectionMode,
+                                onExitPodcastSelectionMode = libraryViewModel::exitPodcastSelectionMode,
+                                onTogglePodcastEpisodeSelection = libraryViewModel::togglePodcastEpisodeSelection,
+                                onSelectAllPodcastEpisodes = libraryViewModel::selectAllVisiblePodcastEpisodes,
+                                onUnselectAllPodcastEpisodes = libraryViewModel::unselectAllPodcastEpisodes,
+                                onArchiveSelectedPodcastEpisodes = libraryViewModel::archiveSelectedPodcastEpisodes,
+                                onOpenPodcastNowPlaying = libraryViewModel::openPodcastNowPlaying,
+                                onClosePodcastNowPlaying = libraryViewModel::closePodcastNowPlaying,
+                                onPlayPodcastNowPlaying = { startIndex ->
+                                    startupRestored = true
+                                    playerViewModel.openBook(
+                                        bookId = PODCAST_NOW_PLAYING_BOOK_ID,
+                                        autoPlay = true,
+                                        startTrackIndex = startIndex
+                                    )
+                                    activeRoute = PlexBookRoute.PLAYER
+                                },
+                                onReorderPodcastNowPlaying = libraryViewModel::reorderPodcastNowPlaying,
+                                onRemovePodcastNowPlayingItem = libraryViewModel::removePodcastNowPlayingItem,
+                                onResetPodcastNowPlayingOrder = libraryViewModel::resetPodcastNowPlayingOrder
                             )
                         }
 
@@ -187,8 +244,15 @@ fun PlexBookApp(
                                 spectrumBandsFlow = playerViewModel.spectrumBands,
                                 layoutInfo = layoutInfo,
                                 onBack = {
-                                    if (playerState.hasBothModes) {
-                                        val isMusic = playerState.playbackState.book?.isMusicOrPlaylist == true
+                                    val activeBook = playerState.playbackState.book
+                                    if (activeBook?.isPodcastNowPlayingQueue == true) {
+                                        libraryViewModel.updateContentFilter(LibraryContentFilter.PODCASTS)
+                                        libraryViewModel.openPodcastNowPlaying()
+                                    } else if (activeBook?.isPodcastItem == true) {
+                                        libraryViewModel.updateContentFilter(LibraryContentFilter.PODCASTS)
+                                        libraryViewModel.selectPodcast(activeBook.id)
+                                    } else if (playerState.hasBothModes) {
+                                        val isMusic = activeBook?.isMusicOrPlaylist == true
                                         libraryViewModel.updateContentFilter(
                                             if (isMusic) LibraryContentFilter.MUSIC else LibraryContentFilter.AUDIOBOOKS
                                         )
@@ -265,7 +329,11 @@ fun PlexBookApp(
                                         onRequestNotificationPermission()
                                     }
                                     preferencesViewModel.setBackgroundDownloadsEnabled(enabled)
-                                }
+                                },
+                                onSetPodcastAutoDownloadEnabled = preferencesViewModel::setPodcastAutoDownloadEnabled,
+                                onSetPodcastAutoDownloadCount = preferencesViewModel::setPodcastAutoDownloadCount,
+                                onSetPodcastAutoArchiveFinished = preferencesViewModel::setPodcastAutoArchiveFinished,
+                                onSetPodcastAutoDeleteFinished = preferencesViewModel::setPodcastAutoDeleteFinished
                             )
                         }
                     }

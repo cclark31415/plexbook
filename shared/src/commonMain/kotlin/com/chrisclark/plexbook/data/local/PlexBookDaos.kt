@@ -76,6 +76,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE bookId = :bookId ORDER BY trackIndex ASC")
     fun observeTracksForBook(bookId: String): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM tracks WHERE id = :trackId LIMIT 1")
+    suspend fun getTrackById(trackId: String): TrackEntity?
+
     @Upsert
     suspend fun upsertTracks(tracks: List<TrackEntity>)
 
@@ -87,6 +90,18 @@ interface TrackDao {
 
     @Query("UPDATE tracks SET localUri = NULL WHERE bookId = :bookId")
     suspend fun clearLocalUrisForBook(bookId: String)
+
+    @Query("UPDATE tracks SET isArchived = :archived WHERE id = :trackId")
+    suspend fun updateEpisodeArchived(trackId: String, archived: Boolean)
+
+    @Query("UPDATE tracks SET isArchived = :archived WHERE id IN (:trackIds)")
+    suspend fun updateEpisodesArchived(trackIds: List<String>, archived: Boolean)
+
+    @Query("UPDATE tracks SET isFinished = :finished WHERE id = :trackId")
+    suspend fun updateEpisodeFinished(trackId: String, finished: Boolean)
+
+    @Query("UPDATE tracks SET positionMs = :positionMs WHERE id = :trackId")
+    suspend fun updateEpisodePosition(trackId: String, positionMs: Long)
 
     @Query("SELECT * FROM tracks WHERE localUri IS NOT NULL AND localUri != ''")
     suspend fun getAllDownloadedTracks(): List<TrackEntity>
@@ -126,4 +141,140 @@ interface PlaybackPositionDao {
 
     @Query("DELETE FROM playback_positions WHERE bookId = :bookId")
     suspend fun deletePosition(bookId: String)
+}
+
+@Dao
+interface PodcastFeedDao {
+    @Query("SELECT * FROM podcast_feeds")
+    suspend fun getAllFeeds(): List<PodcastFeedEntity>
+
+    @Query("SELECT * FROM podcast_feeds")
+    fun observeAllFeeds(): Flow<List<PodcastFeedEntity>>
+
+    @Query(
+        """
+        SELECT
+            f.bookId AS bookId,
+            f.lastDownloadedAt AS lastDownloadedAt,
+            f.hasUnseenEpisodes AS hasUnseenEpisodes,
+            COALESCE(MAX(CASE WHEN t.localUri IS NOT NULL AND t.localUri != '' AND t.isArchived = 0 THEN t.publishedAt ELSE 0 END), 0) AS latestDownloadedPublishedAt,
+            COALESCE(MAX(CASE WHEN t.isArchived = 0 THEN t.publishedAt ELSE 0 END), 0) AS latestActivePublishedAt,
+            COALESCE(SUM(CASE WHEN t.localUri IS NOT NULL AND t.localUri != '' AND t.isArchived = 0 AND t.isFinished = 0 AND t.positionMs = 0 THEN 1 ELSE 0 END), 0) AS unplayedDownloadedCount,
+            COALESCE(SUM(CASE WHEN t.localUri IS NOT NULL AND t.localUri != '' THEN 1 ELSE 0 END), 0) AS downloadedCount
+        FROM podcast_feeds f
+        LEFT JOIN tracks t ON t.bookId = f.bookId
+        GROUP BY f.bookId
+        """
+    )
+    fun observePodcastTileMeta(): Flow<List<PodcastTileMetaRow>>
+
+    @Query("SELECT * FROM podcast_feeds WHERE bookId = :bookId LIMIT 1")
+    suspend fun getFeedByBookId(bookId: String): PodcastFeedEntity?
+
+    @Query("SELECT * FROM podcast_feeds WHERE bookId = :bookId LIMIT 1")
+    fun observeFeedByBookId(bookId: String): Flow<PodcastFeedEntity?>
+
+    @Query("SELECT * FROM podcast_feeds WHERE feedUrl = :feedUrl LIMIT 1")
+    suspend fun getFeedByUrl(feedUrl: String): PodcastFeedEntity?
+
+    @Upsert
+    suspend fun upsertFeed(feed: PodcastFeedEntity)
+
+    @Query("UPDATE podcast_feeds SET lastDownloadedAt = :downloadedAt WHERE bookId = :bookId")
+    suspend fun updateLastDownloadedAt(bookId: String, downloadedAt: Long)
+
+    @Query("UPDATE podcast_feeds SET hasUnseenEpisodes = :hasUnseen WHERE bookId = :bookId")
+    suspend fun updateHasUnseenEpisodes(bookId: String, hasUnseen: Boolean)
+
+    @Query("DELETE FROM podcast_feeds WHERE bookId = :bookId")
+    suspend fun deleteFeedByBookId(bookId: String)
+}
+
+@Dao
+interface PodcastNowPlayingDao {
+    @Query(
+        """
+        SELECT
+            np.trackId AS trackId,
+            np.bookId AS bookId,
+            np.downloadedAt AS downloadedAt,
+            np.sortOrder AS sortOrder,
+            t.trackIndex AS trackIndex,
+            t.title AS episodeTitle,
+            t.durationMs AS durationMs,
+            t.streamUrl AS streamUrl,
+            t.localUri AS localUri,
+            t.container AS container,
+            t.publishedAt AS publishedAt,
+            t.description AS description,
+            t.positionMs AS positionMs,
+            b.title AS podcastTitle,
+            b.author AS podcastAuthor,
+            b.thumbUrl AS podcastThumbUrl,
+            b.cachedThumbPath AS podcastCachedThumbPath
+        FROM podcast_now_playing np
+        INNER JOIN tracks t ON t.id = np.trackId
+        INNER JOIN books b ON b.id = np.bookId
+        WHERE b.source = 'PODCAST'
+          AND t.isArchived = 0
+          AND t.isFinished = 0
+        ORDER BY np.sortOrder ASC, np.downloadedAt ASC, np.trackId ASC
+        """
+    )
+    fun observeNowPlayingItems(): Flow<List<PodcastNowPlayingItemRow>>
+
+    @Query(
+        """
+        SELECT
+            np.trackId AS trackId,
+            np.bookId AS bookId,
+            np.downloadedAt AS downloadedAt,
+            np.sortOrder AS sortOrder,
+            t.trackIndex AS trackIndex,
+            t.title AS episodeTitle,
+            t.durationMs AS durationMs,
+            t.streamUrl AS streamUrl,
+            t.localUri AS localUri,
+            t.container AS container,
+            t.publishedAt AS publishedAt,
+            t.description AS description,
+            t.positionMs AS positionMs,
+            b.title AS podcastTitle,
+            b.author AS podcastAuthor,
+            b.thumbUrl AS podcastThumbUrl,
+            b.cachedThumbPath AS podcastCachedThumbPath
+        FROM podcast_now_playing np
+        INNER JOIN tracks t ON t.id = np.trackId
+        INNER JOIN books b ON b.id = np.bookId
+        WHERE b.source = 'PODCAST'
+          AND t.isArchived = 0
+          AND t.isFinished = 0
+        ORDER BY np.sortOrder ASC, np.downloadedAt ASC, np.trackId ASC
+        """
+    )
+    suspend fun getNowPlayingItems(): List<PodcastNowPlayingItemRow>
+
+    @Query("SELECT MAX(sortOrder) FROM podcast_now_playing")
+    suspend fun getMaxSortOrder(): Int?
+
+    @Query("SELECT COUNT(*) > 0 FROM podcast_now_playing WHERE trackId = :trackId")
+    suspend fun exists(trackId: String): Boolean
+
+    @Upsert
+    suspend fun upsert(entry: PodcastNowPlayingEntity)
+
+    @Upsert
+    suspend fun upsertAll(entries: List<PodcastNowPlayingEntity>)
+
+    @Query("UPDATE podcast_now_playing SET sortOrder = :sortOrder WHERE trackId = :trackId")
+    suspend fun updateSortOrder(trackId: String, sortOrder: Int)
+
+    @Query("DELETE FROM podcast_now_playing WHERE trackId = :trackId")
+    suspend fun removeByTrackId(trackId: String)
+
+    @Query("DELETE FROM podcast_now_playing WHERE trackId IN (:trackIds)")
+    suspend fun removeByTrackIds(trackIds: List<String>)
+
+    @Query("DELETE FROM podcast_now_playing")
+    suspend fun clearAll()
 }

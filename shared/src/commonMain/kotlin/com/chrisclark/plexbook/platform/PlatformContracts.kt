@@ -72,6 +72,7 @@ interface LocalFileImporter {
 interface LocalFileByteReader {
     suspend fun readHeaderBytes(uri: String, maxBytes: Int): ByteArray?
     suspend fun readTailBytes(uri: String, maxBytes: Int): Pair<ByteArray, Long>?
+    suspend fun readText(uri: String): String? = null
 }
 
 expect fun currentEpochMillis(): Long

@@ -20,7 +20,7 @@ Download the latest pre-compiled Android APK (`PlexBook-v<version>.apk` or `Plex
 
 To install (sideload) the `.apk` file directly on your Android phone or tablet:
 
-1. **Download the APK:** Open the download link above in Chrome or your preferred mobile browser on your Android device and download `PlexBook-v2.3.0.apk` (or `PlexBook-debug.apk`).
+1. **Download the APK:** Open the download link above in Chrome or your preferred mobile browser on your Android device and download `PlexBook-v2.4.0.apk` (or `PlexBook-debug.apk`).
 2. **Allow Installation from Unknown Sources:**
    - When you tap the downloaded `.apk` file, Android will prompt you to allow installing apps from your browser or file manager.
    - Follow the prompt to toggle **"Allow from this source"** for your browser/file manager.
@@ -35,7 +35,8 @@ For official step-by-step guidance from Google on managing permissions and sidel
 ## 🎧 Features & Usage
 
 * **Stream from Plex:** Connect seamlessly to your Plex Media Server using Plex OAuth PIN authentication and select one or more audiobook or music libraries.
-* **Music & Audiobook Filtering:** Automatically adds an **All / Audiobooks / Music** filter to the library toolbar when both Music and Audiobook libraries are selected in your Plex connection.
+* **Music, Audiobooks & Podcasts:** Browse audiobooks, Plex music libraries/playlists, and RSS podcasts with a Home page showing 4-thumbnail **Podcasts** and **Music** Now Playing collage tiles and full view persistence across restarts.
+* **Podcasts & Now Playing Queue:** Subscribe by RSS URL (with optional HTTP Basic username/password) or OPML import, auto-download 1–5 episodes with a max-3 download queue, batch-select to archive and delete downloads, sort feeds by most recently downloaded with `NEW` indicators, and reorder your automatic **Now Playing** podcast playlist by dragging.
 * **Play Local Files & Folders:** Add individual local audio files (`.m4b`, `.mp4`, `.m4a`, `.mp3`, `.flac`, `.aac`, `.ogg`) or entire folders directly to your library with persistent access across restarts.
 * **Unified Alphabetical Library:** Automatically combines Plex server streams and local files into a clean library sorted alphabetically (smart-ignoring leading articles like *"The"*, *"A"*, and *"An"*).
 * **Smart Progress & Chapter Tracking:**

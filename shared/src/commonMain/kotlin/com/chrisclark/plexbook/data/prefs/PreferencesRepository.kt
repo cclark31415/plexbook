@@ -9,12 +9,16 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.chrisclark.plexbook.domain.model.AppPreferences
+import com.chrisclark.plexbook.domain.model.DEFAULT_PODCAST_AUTO_DOWNLOAD
 import com.chrisclark.plexbook.domain.model.DEFAULT_SIMULTANEOUS_DOWNLOADS
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.MAX_PODCAST_AUTO_DOWNLOAD
 import com.chrisclark.plexbook.domain.model.MAX_SIMULTANEOUS_DOWNLOADS
+import com.chrisclark.plexbook.domain.model.MIN_PODCAST_AUTO_DOWNLOAD
 import com.chrisclark.plexbook.domain.model.MIN_SIMULTANEOUS_DOWNLOADS
 import com.chrisclark.plexbook.domain.model.MusicViewMode
 import com.chrisclark.plexbook.domain.model.ProgressScope
+import com.chrisclark.plexbook.domain.model.SavedAppRoute
 import com.chrisclark.plexbook.domain.model.SourceFilter
 import com.chrisclark.plexbook.domain.model.ThemeMode
 import com.chrisclark.plexbook.domain.model.TimeDisplayMode
@@ -45,8 +49,17 @@ class PreferencesRepository(
         val LAST_PLAYED_BOOK_ID = stringPreferencesKey("last_played_book_id")
         val LAST_PLAYED_AUDIOBOOK_ID = stringPreferencesKey("last_played_audiobook_id")
         val LAST_PLAYED_MUSIC_ID = stringPreferencesKey("last_played_music_id")
+        val LAST_PLAYED_PODCAST_ID = stringPreferencesKey("last_played_podcast_id")
+        val LAST_APP_ROUTE = stringPreferencesKey("last_app_route")
+        val LAST_SELECTED_ARTIST_NAME = stringPreferencesKey("last_selected_artist_name")
+        val LAST_SELECTED_PODCAST_ID = stringPreferencesKey("last_selected_podcast_id")
+        val LAST_SHOW_PODCAST_NOW_PLAYING = booleanPreferencesKey("last_show_podcast_now_playing")
         val MAX_SIMULTANEOUS_DOWNLOADS_KEY = intPreferencesKey("max_simultaneous_downloads")
         val BACKGROUND_DOWNLOADS_ENABLED = booleanPreferencesKey("background_downloads_enabled")
+        val PODCAST_AUTO_DOWNLOAD_ENABLED = booleanPreferencesKey("podcast_auto_download_enabled")
+        val PODCAST_AUTO_DOWNLOAD_COUNT = intPreferencesKey("podcast_auto_download_count")
+        val PODCAST_AUTO_ARCHIVE_FINISHED = booleanPreferencesKey("podcast_auto_archive_finished")
+        val PODCAST_AUTO_DELETE_FINISHED = booleanPreferencesKey("podcast_auto_delete_finished")
     }
 
     val preferences: Flow<AppPreferences> = dataStore.data.map { prefs ->
@@ -73,10 +86,23 @@ class PreferencesRepository(
             lastPlayedBookId = prefs[Keys.LAST_PLAYED_BOOK_ID],
             lastPlayedAudiobookId = prefs[Keys.LAST_PLAYED_AUDIOBOOK_ID],
             lastPlayedMusicId = prefs[Keys.LAST_PLAYED_MUSIC_ID],
+            lastPlayedPodcastId = prefs[Keys.LAST_PLAYED_PODCAST_ID],
+            lastAppRoute = prefs[Keys.LAST_APP_ROUTE]
+                ?.let { runCatching { SavedAppRoute.valueOf(it) }.getOrNull() }
+                ?: SavedAppRoute.LIBRARY,
+            lastSelectedArtistName = prefs[Keys.LAST_SELECTED_ARTIST_NAME],
+            lastSelectedPodcastId = prefs[Keys.LAST_SELECTED_PODCAST_ID],
+            lastShowPodcastNowPlaying = prefs[Keys.LAST_SHOW_PODCAST_NOW_PLAYING] ?: false,
             maxSimultaneousDownloads = (prefs[Keys.MAX_SIMULTANEOUS_DOWNLOADS_KEY]
                 ?: DEFAULT_SIMULTANEOUS_DOWNLOADS)
                 .coerceIn(MIN_SIMULTANEOUS_DOWNLOADS, MAX_SIMULTANEOUS_DOWNLOADS),
-            backgroundDownloadsEnabled = prefs[Keys.BACKGROUND_DOWNLOADS_ENABLED] ?: true
+            backgroundDownloadsEnabled = prefs[Keys.BACKGROUND_DOWNLOADS_ENABLED] ?: true,
+            podcastAutoDownloadEnabled = prefs[Keys.PODCAST_AUTO_DOWNLOAD_ENABLED] ?: true,
+            podcastAutoDownloadCount = (prefs[Keys.PODCAST_AUTO_DOWNLOAD_COUNT]
+                ?: DEFAULT_PODCAST_AUTO_DOWNLOAD)
+                .coerceIn(MIN_PODCAST_AUTO_DOWNLOAD, MAX_PODCAST_AUTO_DOWNLOAD),
+            podcastAutoArchiveFinished = prefs[Keys.PODCAST_AUTO_ARCHIVE_FINISHED] ?: true,
+            podcastAutoDeleteFinished = prefs[Keys.PODCAST_AUTO_DELETE_FINISHED] ?: true
         )
     }
 
@@ -178,6 +204,40 @@ class PreferencesRepository(
         }
     }
 
+    suspend fun setLastPlayedPodcastId(bookId: String?) {
+        dataStore.edit { prefs ->
+            if (bookId.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_PLAYED_PODCAST_ID)
+            } else {
+                prefs[Keys.LAST_PLAYED_PODCAST_ID] = bookId
+            }
+        }
+    }
+
+    suspend fun setLastAppRoute(route: SavedAppRoute) {
+        dataStore.edit { it[Keys.LAST_APP_ROUTE] = route.name }
+    }
+
+    suspend fun saveLibrarySubView(
+        artistName: String?,
+        podcastId: String?,
+        showPodcastNowPlaying: Boolean
+    ) {
+        dataStore.edit { prefs ->
+            if (artistName.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_SELECTED_ARTIST_NAME)
+            } else {
+                prefs[Keys.LAST_SELECTED_ARTIST_NAME] = artistName
+            }
+            if (podcastId.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_SELECTED_PODCAST_ID)
+            } else {
+                prefs[Keys.LAST_SELECTED_PODCAST_ID] = podcastId
+            }
+            prefs[Keys.LAST_SHOW_PODCAST_NOW_PLAYING] = showPodcastNowPlaying
+        }
+    }
+
     suspend fun setMaxSimultaneousDownloads(count: Int) {
         val clamped = count.coerceIn(MIN_SIMULTANEOUS_DOWNLOADS, MAX_SIMULTANEOUS_DOWNLOADS)
         dataStore.edit { it[Keys.MAX_SIMULTANEOUS_DOWNLOADS_KEY] = clamped }
@@ -185,6 +245,23 @@ class PreferencesRepository(
 
     suspend fun setBackgroundDownloadsEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.BACKGROUND_DOWNLOADS_ENABLED] = enabled }
+    }
+
+    suspend fun setPodcastAutoDownloadEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.PODCAST_AUTO_DOWNLOAD_ENABLED] = enabled }
+    }
+
+    suspend fun setPodcastAutoDownloadCount(count: Int) {
+        val clamped = count.coerceIn(MIN_PODCAST_AUTO_DOWNLOAD, MAX_PODCAST_AUTO_DOWNLOAD)
+        dataStore.edit { it[Keys.PODCAST_AUTO_DOWNLOAD_COUNT] = clamped }
+    }
+
+    suspend fun setPodcastAutoArchiveFinished(enabled: Boolean) {
+        dataStore.edit { it[Keys.PODCAST_AUTO_ARCHIVE_FINISHED] = enabled }
+    }
+
+    suspend fun setPodcastAutoDeleteFinished(enabled: Boolean) {
+        dataStore.edit { it[Keys.PODCAST_AUTO_DELETE_FINISHED] = enabled }
     }
 
     private fun generateRandomId(): String {

@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chrisclark.plexbook.domain.model.PODCAST_AUTO_DOWNLOAD_OPTIONS
 import com.chrisclark.plexbook.domain.model.ProgressScope
 import com.chrisclark.plexbook.domain.model.SIMULTANEOUS_DOWNLOAD_OPTIONS
 import com.chrisclark.plexbook.domain.model.ThemeMode
@@ -65,7 +66,11 @@ fun PreferencesScreen(
     onOpenReleaseUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
     onSetMaxSimultaneousDownloads: (Int) -> Unit = {},
-    onSetBackgroundDownloadsEnabled: (Boolean) -> Unit = {}
+    onSetBackgroundDownloadsEnabled: (Boolean) -> Unit = {},
+    onSetPodcastAutoDownloadEnabled: (Boolean) -> Unit = {},
+    onSetPodcastAutoDownloadCount: (Int) -> Unit = {},
+    onSetPodcastAutoArchiveFinished: (Boolean) -> Unit = {},
+    onSetPodcastAutoDeleteFinished: (Boolean) -> Unit = {}
 ) {
     val extendedColors = LocalPlexBookColors.current
     val prefs = uiState.preferences
@@ -270,9 +275,9 @@ fun PreferencesScreen(
                     )
                     Text(
                         text = if (prefs.maxSimultaneousDownloads == 1) {
-                            "Download 1 track or item at a time"
+                            "Download 1 item at a time; additional items wait in a queue"
                         } else {
-                            "Download up to ${prefs.maxSimultaneousDownloads} tracks, playlists, or audiobooks at the same time"
+                            "Download up to ${prefs.maxSimultaneousDownloads} items at a time; additional items wait in a queue"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = extendedColors.muted
@@ -288,6 +293,135 @@ fun PreferencesScreen(
                                 onClick = { onSetMaxSimultaneousDownloads(count) }
                             )
                         }
+                    }
+                }
+
+                // Podcasts section (auto-download 1..5, auto-archive, auto-delete)
+                PrefsSectionCard(title = "PODCASTS") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Auto-download episodes",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Automatically download the newest unarchived episodes when feeds are added or refreshed",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extendedColors.muted
+                            )
+                        }
+                        Switch(
+                            checked = prefs.podcastAutoDownloadEnabled,
+                            onCheckedChange = onSetPodcastAutoDownloadEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = WarmLightText,
+                                checkedTrackColor = extendedColors.accent,
+                                uncheckedBorderColor = extendedColors.border
+                            )
+                        )
+                    }
+
+                    if (prefs.podcastAutoDownloadEnabled) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Episodes to auto-download per podcast",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (prefs.podcastAutoDownloadCount == 1) {
+                                "Keep the latest 1 active episode downloaded offline"
+                            } else {
+                                "Keep up to ${prefs.podcastAutoDownloadCount} newest active episodes downloaded offline"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = extendedColors.muted
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            PODCAST_AUTO_DOWNLOAD_OPTIONS.forEach { count ->
+                                PlexOptionChip(
+                                    label = "$count",
+                                    selected = prefs.podcastAutoDownloadCount == count,
+                                    onClick = { onSetPodcastAutoDownloadCount(count) }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    HorizontalDivider(thickness = 1.dp, color = extendedColors.border.copy(alpha = 0.6f))
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Auto-archive finished episodes",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Move completed episodes out of the active RSS list automatically",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extendedColors.muted
+                            )
+                        }
+                        Switch(
+                            checked = prefs.podcastAutoArchiveFinished,
+                            onCheckedChange = onSetPodcastAutoArchiveFinished,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = WarmLightText,
+                                checkedTrackColor = extendedColors.accent,
+                                uncheckedBorderColor = extendedColors.border
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    HorizontalDivider(thickness = 1.dp, color = extendedColors.border.copy(alpha = 0.6f))
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Auto-delete finished episodes",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Remove downloaded episode audio files automatically after playback finishes",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extendedColors.muted
+                            )
+                        }
+                        Switch(
+                            checked = prefs.podcastAutoDeleteFinished,
+                            onCheckedChange = onSetPodcastAutoDeleteFinished,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = WarmLightText,
+                                checkedTrackColor = extendedColors.accent,
+                                uncheckedBorderColor = extendedColors.border
+                            )
+                        )
                     }
                 }
 
@@ -421,7 +555,7 @@ fun PreferencesScreen(
                 // About PlexBook & Features (matching `#prefsModal` About & Features)
                 PrefsSectionCard(title = "ABOUT PLEXBOOK") {
                     Text(
-                        text = "PlexBook v2.3.0 — Audiobook & Music Player",
+                        text = "PlexBook v2.4.0 — Audiobook, Music & Podcast Player",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface

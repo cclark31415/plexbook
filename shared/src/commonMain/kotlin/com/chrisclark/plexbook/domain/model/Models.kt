@@ -2,7 +2,8 @@ package com.chrisclark.plexbook.domain.model
 
 enum class BookSource {
     PLEX,
-    LOCAL
+    LOCAL,
+    PODCAST
 }
 
 enum class SourceFilter {
@@ -14,7 +15,8 @@ enum class SourceFilter {
 enum class LibraryContentFilter {
     ALL,
     AUDIOBOOKS,
-    MUSIC
+    MUSIC,
+    PODCASTS
 }
 
 enum class MusicViewMode {
@@ -23,7 +25,14 @@ enum class MusicViewMode {
     PLAYLISTS
 }
 
+enum class SavedAppRoute {
+    LIBRARY,
+    PLAYER,
+    PREFERENCES
+}
+
 const val PLEX_PLAYLIST_SECTION_KEY = "__plex_playlists__"
+const val PODCAST_NOW_PLAYING_BOOK_ID = "podcast-now-playing"
 
 fun isAudiobookSectionTitle(title: String): Boolean {
     val lower = title.lowercase()
@@ -78,6 +87,12 @@ data class Book(
     val displayArtwork: String?
         get() = cachedThumbPath?.takeIf { it.isNotBlank() } ?: thumbUrl?.takeIf { it.isNotBlank() }
 
+    val isPodcastItem: Boolean
+        get() = source == BookSource.PODCAST
+
+    val isPodcastNowPlayingQueue: Boolean
+        get() = id == PODCAST_NOW_PLAYING_BOOK_ID
+
     val isPlaylistItem: Boolean
         get() = source == BookSource.PLEX &&
             librarySectionKey == PLEX_PLAYLIST_SECTION_KEY
@@ -90,11 +105,16 @@ data class Book(
 
     val isAudiobookLibraryItem: Boolean
         get() = source == BookSource.LOCAL ||
-            (!isPlaylistItem &&
+            (source == BookSource.PLEX &&
+                !isPlaylistItem &&
                 (librarySectionTitle.isNullOrBlank() || isAudiobookSectionTitle(librarySectionTitle)))
 
     val isMusicOrPlaylist: Boolean
         get() = isMusicLibraryItem || isPlaylistItem
+
+    /** Spoken-word content (audiobooks & podcasts) uses -30s/+30s skip controls and custom speed. */
+    val isSpokenWord: Boolean
+        get() = isAudiobookLibraryItem || isPodcastItem
 }
 
 data class MusicTrackDisplayInfo(
@@ -184,11 +204,85 @@ data class Track(
     val durationMs: Long,
     val streamUrl: String? = null,
     val localUri: String? = null,
-    val container: String? = null
+    val container: String? = null,
+    val thumbUrl: String? = null,
+    val guid: String? = null,
+    val publishedAt: Long = 0L,
+    val description: String? = null,
+    val isArchived: Boolean = false,
+    val isFinished: Boolean = false,
+    val positionMs: Long = 0L
 ) {
     val playableUri: String?
         get() = localUri?.takeIf { it.isNotBlank() } ?: streamUrl?.takeIf { it.isNotBlank() }
+
+    val isDownloaded: Boolean
+        get() = !localUri.isNullOrBlank()
 }
+
+data class PodcastFeed(
+    val bookId: String,
+    val feedUrl: String,
+    val username: String? = null,
+    val password: String? = null,
+    val description: String? = null,
+    val lastSyncedAt: Long = 0L,
+    val lastDownloadedAt: Long = 0L,
+    val hasUnseenEpisodes: Boolean = false
+) {
+    val hasCredentials: Boolean
+        get() = !username.isNullOrBlank() || !password.isNullOrBlank()
+}
+
+data class PodcastTileMeta(
+    val bookId: String,
+    val lastDownloadedAt: Long = 0L,
+    val hasUnseenEpisodes: Boolean = false,
+    val latestDownloadedPublishedAt: Long = 0L,
+    val latestActivePublishedAt: Long = 0L,
+    val unplayedDownloadedCount: Int = 0,
+    val downloadedCount: Int = 0
+) {
+    val hasNewEpisode: Boolean
+        get() = hasUnseenEpisodes || unplayedDownloadedCount > 0
+}
+
+data class PodcastNowPlayingItem(
+    val trackId: String,
+    val bookId: String,
+    val downloadedAt: Long,
+    val sortOrder: Int,
+    val trackIndex: Int,
+    val episodeTitle: String,
+    val durationMs: Long,
+    val streamUrl: String? = null,
+    val localUri: String? = null,
+    val container: String? = null,
+    val publishedAt: Long = 0L,
+    val description: String? = null,
+    val positionMs: Long = 0L,
+    val podcastTitle: String,
+    val podcastAuthor: String,
+    val podcastThumbUrl: String? = null,
+    val podcastCachedThumbPath: String? = null
+) {
+    val displayArtwork: String?
+        get() = podcastCachedThumbPath?.takeIf { it.isNotBlank() }
+            ?: podcastThumbUrl?.takeIf { it.isNotBlank() }
+
+    val isDownloaded: Boolean
+        get() = !localUri.isNullOrBlank()
+}
+
+data class HomeCollectionTile(
+    val title: String,
+    val subtitle: String,
+    val footerLabel: String,
+    val thumbnails: List<String>,
+    val newBadgeCount: Int = 0,
+    val showNewBadge: Boolean = false,
+    val quickPlayBookId: String? = null
+)
 
 data class Chapter(
     val id: String,
@@ -268,9 +362,14 @@ data class PlaybackState(
 }
 
 const val MIN_SIMULTANEOUS_DOWNLOADS = 1
-const val MAX_SIMULTANEOUS_DOWNLOADS = 6
+const val MAX_SIMULTANEOUS_DOWNLOADS = 3
 const val DEFAULT_SIMULTANEOUS_DOWNLOADS = 3
-val SIMULTANEOUS_DOWNLOAD_OPTIONS: List<Int> = listOf(1, 2, 3, 4, 6)
+val SIMULTANEOUS_DOWNLOAD_OPTIONS: List<Int> = listOf(1, 2, 3)
+
+const val MIN_PODCAST_AUTO_DOWNLOAD = 1
+const val MAX_PODCAST_AUTO_DOWNLOAD = 5
+const val DEFAULT_PODCAST_AUTO_DOWNLOAD = 2
+val PODCAST_AUTO_DOWNLOAD_OPTIONS: List<Int> = listOf(1, 2, 3, 4, 5)
 
 data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -289,8 +388,17 @@ data class AppPreferences(
     val lastPlayedBookId: String? = null,
     val lastPlayedAudiobookId: String? = null,
     val lastPlayedMusicId: String? = null,
+    val lastPlayedPodcastId: String? = null,
+    val lastAppRoute: SavedAppRoute = SavedAppRoute.LIBRARY,
+    val lastSelectedArtistName: String? = null,
+    val lastSelectedPodcastId: String? = null,
+    val lastShowPodcastNowPlaying: Boolean = false,
     val maxSimultaneousDownloads: Int = DEFAULT_SIMULTANEOUS_DOWNLOADS,
-    val backgroundDownloadsEnabled: Boolean = true
+    val backgroundDownloadsEnabled: Boolean = true,
+    val podcastAutoDownloadEnabled: Boolean = true,
+    val podcastAutoDownloadCount: Int = DEFAULT_PODCAST_AUTO_DOWNLOAD,
+    val podcastAutoArchiveFinished: Boolean = true,
+    val podcastAutoDeleteFinished: Boolean = true
 ) {
     val isPlexConnected: Boolean
         get() = !plexToken.isNullOrBlank() && !plexServerUrl.isNullOrBlank()

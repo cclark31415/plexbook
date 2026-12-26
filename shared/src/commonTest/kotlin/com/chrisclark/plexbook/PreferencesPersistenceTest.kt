@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import com.chrisclark.plexbook.data.prefs.PreferencesRepository
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
 import com.chrisclark.plexbook.domain.model.MusicViewMode
+import com.chrisclark.plexbook.domain.model.SavedAppRoute
 import com.chrisclark.plexbook.domain.model.SourceFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,18 +96,103 @@ class PreferencesPersistenceTest {
         assertEquals(3, defaults.maxSimultaneousDownloads)
         assertEquals(true, defaults.backgroundDownloadsEnabled)
 
-        firstSession.setMaxSimultaneousDownloads(6)
+        firstSession.setMaxSimultaneousDownloads(2)
         firstSession.setBackgroundDownloadsEnabled(false)
 
         val secondSession = PreferencesRepository(backingStore)
         val restored = secondSession.preferences.first()
-        assertEquals(6, restored.maxSimultaneousDownloads)
+        assertEquals(2, restored.maxSimultaneousDownloads)
         assertEquals(false, restored.backgroundDownloadsEnabled)
 
-        // Verify out-of-range values are safely clamped to 1..6
+        // Verify out-of-range values are safely clamped to 1..3
         secondSession.setMaxSimultaneousDownloads(99)
-        assertEquals(6, PreferencesRepository(backingStore).preferences.first().maxSimultaneousDownloads)
+        assertEquals(3, PreferencesRepository(backingStore).preferences.first().maxSimultaneousDownloads)
         secondSession.setMaxSimultaneousDownloads(0)
         assertEquals(1, PreferencesRepository(backingStore).preferences.first().maxSimultaneousDownloads)
+    }
+
+    @Test
+    fun podcastAutoDownloadArchiveAndDeleteSettingsPersistAndClamp() = runTest {
+        val backingStore = InMemoryPreferencesDataStore()
+        val firstSession = PreferencesRepository(backingStore)
+
+        val defaults = firstSession.preferences.first()
+        assertEquals(true, defaults.podcastAutoDownloadEnabled)
+        assertEquals(2, defaults.podcastAutoDownloadCount)
+        assertEquals(true, defaults.podcastAutoArchiveFinished)
+        assertEquals(true, defaults.podcastAutoDeleteFinished)
+
+        firstSession.setPodcastAutoDownloadEnabled(false)
+        firstSession.setPodcastAutoDownloadCount(5)
+        firstSession.setPodcastAutoArchiveFinished(false)
+        firstSession.setPodcastAutoDeleteFinished(false)
+        firstSession.setLastPlayedPodcastId("podcast-abc123")
+
+        val restored = PreferencesRepository(backingStore).preferences.first()
+        assertEquals(false, restored.podcastAutoDownloadEnabled)
+        assertEquals(5, restored.podcastAutoDownloadCount)
+        assertEquals(false, restored.podcastAutoArchiveFinished)
+        assertEquals(false, restored.podcastAutoDeleteFinished)
+        assertEquals("podcast-abc123", restored.lastPlayedPodcastId)
+
+        // Verify out-of-range auto-download count is clamped to 1..5
+        firstSession.setPodcastAutoDownloadCount(10)
+        assertEquals(5, PreferencesRepository(backingStore).preferences.first().podcastAutoDownloadCount)
+        firstSession.setPodcastAutoDownloadCount(0)
+        assertEquals(1, PreferencesRepository(backingStore).preferences.first().podcastAutoDownloadCount)
+    }
+
+    @Test
+    fun activeRouteAndLibrarySubViewsPersistAcrossAppRestarts() = runTest {
+        val backingStore = InMemoryPreferencesDataStore()
+        val firstSession = PreferencesRepository(backingStore)
+
+        // Default startup is Home (LIBRARY + ALL)
+        val defaults = firstSession.preferences.first()
+        assertEquals(SavedAppRoute.LIBRARY, defaults.lastAppRoute)
+        assertEquals(LibraryContentFilter.ALL, defaults.contentFilter)
+        assertNull(defaults.lastSelectedArtistName)
+        assertNull(defaults.lastSelectedPodcastId)
+        assertEquals(false, defaults.lastShowPodcastNowPlaying)
+
+        // User navigates to Podcasts -> Now Playing
+        firstSession.setContentFilter(LibraryContentFilter.PODCASTS)
+        firstSession.setLastAppRoute(SavedAppRoute.LIBRARY)
+        firstSession.saveLibrarySubView(
+            artistName = null,
+            podcastId = null,
+            showPodcastNowPlaying = true
+        )
+
+        val secondRestored = PreferencesRepository(backingStore).preferences.first()
+        assertEquals(SavedAppRoute.LIBRARY, secondRestored.lastAppRoute)
+        assertEquals(LibraryContentFilter.PODCASTS, secondRestored.contentFilter)
+        assertEquals(true, secondRestored.lastShowPodcastNowPlaying)
+        assertNull(secondRestored.lastSelectedPodcastId)
+
+        // User opens a specific Podcast show, then switches to Music -> Artist detail
+        firstSession.saveLibrarySubView(
+            artistName = null,
+            podcastId = "podcast-abc",
+            showPodcastNowPlaying = false
+        )
+        assertEquals("podcast-abc", PreferencesRepository(backingStore).preferences.first().lastSelectedPodcastId)
+
+        firstSession.setContentFilter(LibraryContentFilter.MUSIC)
+        firstSession.setMusicViewMode(MusicViewMode.ARTISTS)
+        firstSession.saveLibrarySubView(
+            artistName = "Daft Punk",
+            podcastId = null,
+            showPodcastNowPlaying = false
+        )
+        firstSession.setLastAppRoute(SavedAppRoute.PLAYER)
+
+        val thirdRestored = PreferencesRepository(backingStore).preferences.first()
+        assertEquals(SavedAppRoute.PLAYER, thirdRestored.lastAppRoute)
+        assertEquals(LibraryContentFilter.MUSIC, thirdRestored.contentFilter)
+        assertEquals(MusicViewMode.ARTISTS, thirdRestored.musicViewMode)
+        assertEquals("Daft Punk", thirdRestored.lastSelectedArtistName)
+        assertNull(thirdRestored.lastSelectedPodcastId)
+        assertEquals(false, thirdRestored.lastShowPodcastNowPlaying)
     }
 }

@@ -51,6 +51,19 @@ class AndroidLocalFileByteReader(
         }.getOrNull()
     }
 
+    override suspend fun readText(uri: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val parsed = Uri.parse(uri)
+            val stream = if (parsed.scheme == "file" || parsed.scheme == null) {
+                FileInputStream(File(parsed.path ?: uri))
+            } else {
+                context.contentResolver.openInputStream(parsed)
+            } ?: return@runCatching null
+
+            stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull()
+    }
+
     override suspend fun readTailBytes(uri: String, maxBytes: Int): Pair<ByteArray, Long>? = withContext(Dispatchers.IO) {
         runCatching {
             val parsed = Uri.parse(uri)

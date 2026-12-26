@@ -10,6 +10,7 @@ import com.chrisclark.plexbook.domain.model.ProgressScope
 import com.chrisclark.plexbook.domain.model.ThemeMode
 import com.chrisclark.plexbook.domain.model.TimeDisplayMode
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
+import com.chrisclark.plexbook.domain.repository.PodcastRepository
 import com.chrisclark.plexbook.platform.ExternalBrowserLauncher
 import com.chrisclark.plexbook.platform.NetworkMonitor
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ data class PreferencesUiState(
 class PreferencesViewModel(
     private val preferencesRepository: PreferencesRepository,
     private val libraryRepository: LibraryRepository,
+    private val podcastRepository: PodcastRepository,
     private val plexApiClient: PlexApiClient,
     private val networkMonitor: NetworkMonitor,
     private val browserLauncher: ExternalBrowserLauncher
@@ -83,6 +85,30 @@ class PreferencesViewModel(
         viewModelScope.launch { preferencesRepository.setBackgroundDownloadsEnabled(enabled) }
     }
 
+    fun setPodcastAutoDownloadEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setPodcastAutoDownloadEnabled(enabled)
+            if (enabled) {
+                podcastRepository.applyAutoDownloadsForAllPodcasts()
+            }
+        }
+    }
+
+    fun setPodcastAutoDownloadCount(count: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setPodcastAutoDownloadCount(count)
+            podcastRepository.applyAutoDownloadsForAllPodcasts()
+        }
+    }
+
+    fun setPodcastAutoArchiveFinished(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setPodcastAutoArchiveFinished(enabled) }
+    }
+
+    fun setPodcastAutoDeleteFinished(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setPodcastAutoDeleteFinished(enabled) }
+    }
+
     fun disconnectPlex() {
         viewModelScope.launch {
             libraryRepository.disconnectPlex()
@@ -97,7 +123,7 @@ class PreferencesViewModel(
         browserLauncher.openUrl(url)
     }
 
-    fun checkForUpdates(currentVersion: String = "2.3.0") {
+    fun checkForUpdates(currentVersion: String = "2.4.0") {
         if (!networkMonitor.isOnline.value) {
             _updateStatusMessage.value = "Offline — update check skipped"
             return

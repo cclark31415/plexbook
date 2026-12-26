@@ -42,8 +42,10 @@ data class PlayerUiState(
     val isLoadingBook: Boolean = false,
     val hasAudiobooks: Boolean = false,
     val hasMusic: Boolean = false,
+    val hasPodcasts: Boolean = false,
     val lastAudiobook: Book? = null,
-    val lastMusicItem: Book? = null
+    val lastMusicItem: Book? = null,
+    val lastPodcast: Book? = null
 ) {
     val activeDownload: DownloadProgress?
         get() = playbackState.book?.id?.let { downloads[it] }
@@ -116,8 +118,10 @@ class PlayerViewModel(
     private data class SwitchModeSummary(
         val hasAudiobooks: Boolean,
         val hasMusic: Boolean,
+        val hasPodcasts: Boolean,
         val lastAudiobook: Book?,
-        val lastMusicItem: Book?
+        val lastMusicItem: Book?,
+        val lastPodcast: Book?
     )
 
     private val switchModeSummaryFlow = combine(
@@ -127,8 +131,10 @@ class PlayerViewModel(
     ) { allBooks, prefs, online ->
         val audiobooks = allBooks.filter { it.book.isAudiobookLibraryItem }
         val musicItems = allBooks.filter { it.book.isMusicOrPlaylist }
+        val podcasts = allBooks.filter { it.book.isPodcastItem }
         val availableAudiobooks = if (online) audiobooks else audiobooks.filter { it.book.isLocallyAvailable }
         val availableMusic = if (online) musicItems else musicItems.filter { it.book.isLocallyAvailable }
+        val availablePodcasts = if (online) podcasts else podcasts.filter { it.book.isLocallyAvailable }
 
         val resolvedAudiobook = prefs.lastPlayedAudiobookId
             ?.let { id -> availableAudiobooks.firstOrNull { it.book.id == id }?.book }
@@ -144,11 +150,20 @@ class PlayerViewModel(
                 .maxByOrNull { it.position?.updatedAt ?: 0L }
                 ?.book
 
+        val resolvedPodcast = prefs.lastPlayedPodcastId
+            ?.let { id -> availablePodcasts.firstOrNull { it.book.id == id }?.book }
+            ?: availablePodcasts
+                .filter { it.position != null }
+                .maxByOrNull { it.position?.updatedAt ?: 0L }
+                ?.book
+
         SwitchModeSummary(
             hasAudiobooks = audiobooks.isNotEmpty(),
             hasMusic = musicItems.isNotEmpty(),
+            hasPodcasts = podcasts.isNotEmpty(),
             lastAudiobook = resolvedAudiobook,
-            lastMusicItem = resolvedMusic
+            lastMusicItem = resolvedMusic,
+            lastPodcast = resolvedPodcast
         )
     }.distinctUntilChanged()
 
@@ -189,8 +204,10 @@ class PlayerViewModel(
             isLoadingBook = loading,
             hasAudiobooks = core.switchSummary.hasAudiobooks,
             hasMusic = core.switchSummary.hasMusic,
+            hasPodcasts = core.switchSummary.hasPodcasts,
             lastAudiobook = core.switchSummary.lastAudiobook,
-            lastMusicItem = core.switchSummary.lastMusicItem
+            lastMusicItem = core.switchSummary.lastMusicItem,
+            lastPodcast = core.switchSummary.lastPodcast
         )
     }.stateIn(
         scope = viewModelScope,
@@ -214,9 +231,15 @@ class PlayerViewModel(
         return true
     }
 
-    fun openBook(bookId: String, autoPlay: Boolean = true, silentFailure: Boolean = false) {
-        val currentBook = audioPlayerController.playbackState.value.book
-        if (currentBook?.id == bookId) {
+    fun openBook(
+        bookId: String,
+        autoPlay: Boolean = true,
+        silentFailure: Boolean = false,
+        startTrackIndex: Int? = null
+    ) {
+        val currentState = audioPlayerController.playbackState.value
+        val currentBook = currentState.book
+        if (currentBook?.id == bookId && startTrackIndex == null && !currentBook.isPodcastNowPlayingQueue) {
             if (!networkMonitor.isOnline.value && !currentBook.isLocallyAvailable) {
                 if (!silentFailure) {
                     _messages.tryEmit("Offline mode: only locally stored items can be played.")
@@ -224,7 +247,7 @@ class PlayerViewModel(
                 _navigateToLibrary.tryEmit(Unit)
                 return
             }
-            if (autoPlay && !audioPlayerController.playbackState.value.isPlaying) {
+            if (autoPlay && !currentState.isPlaying) {
                 audioPlayerController.play()
             }
             return
@@ -234,24 +257,32 @@ class PlayerViewModel(
             runCatching {
                 val bookMeta = libraryRepository.getBookById(bookId)
                     ?: throw IllegalStateException("Item not found")
-                if (!networkMonitor.isOnline.value && !bookMeta.isLocallyAvailable) {
-                    _navigateToLibrary.tryEmit(Unit)
-                    throw IllegalStateException("Offline mode: only locally stored items can be played.")
-                }
                 val details = libraryRepository.loadBookDetails(bookId)
                     ?: throw IllegalStateException("Item not found")
                 if (details.tracks.isEmpty()) {
                     throw IllegalStateException("No playable audio tracks available")
                 }
-                preferencesRepository.setLastPlayedBookId(bookId)
-                if (details.book.isMusicOrPlaylist) {
-                    preferencesRepository.setLastPlayedMusicId(bookId)
-                } else {
-                    preferencesRepository.setLastPlayedAudiobookId(bookId)
-                }
-                val startTrack = (details.position?.trackIndex ?: 0)
+                val startTrack = (startTrackIndex ?: details.position?.trackIndex ?: 0)
                     .coerceIn(0, details.tracks.lastIndex)
-                val startPos = details.position?.positionMs ?: 0L
+                val targetTrack = details.tracks[startTrack]
+                val isTargetOfflineAvailable = bookMeta.isLocallyAvailable || targetTrack.isDownloaded
+                if (!networkMonitor.isOnline.value && !isTargetOfflineAvailable) {
+                    _navigateToLibrary.tryEmit(Unit)
+                    throw IllegalStateException("Offline mode: only locally stored items can be played.")
+                }
+                preferencesRepository.setLastPlayedBookId(bookId)
+                when {
+                    details.book.isPodcastItem -> preferencesRepository.setLastPlayedPodcastId(bookId)
+                    details.book.isMusicOrPlaylist -> preferencesRepository.setLastPlayedMusicId(bookId)
+                    else -> preferencesRepository.setLastPlayedAudiobookId(bookId)
+                }
+                val startPos = if (details.book.isPodcastNowPlayingQueue || (startTrackIndex != null && details.book.isPodcastItem)) {
+                    targetTrack.positionMs.coerceAtLeast(0L)
+                } else if (startTrackIndex != null) {
+                    0L
+                } else {
+                    details.position?.positionMs ?: 0L
+                }
                 audioPlayerController.loadBook(
                     book = details.book,
                     tracks = details.tracks,
@@ -263,9 +294,9 @@ class PlayerViewModel(
             }.onFailure { err ->
                 if (!silentFailure) {
                     _messages.tryEmit(err.message ?: "Unable to open item")
-                }
-                if (audioPlayerController.playbackState.value.book == null) {
-                    _navigateToLibrary.tryEmit(Unit)
+                    if (audioPlayerController.playbackState.value.book == null) {
+                        _navigateToLibrary.tryEmit(Unit)
+                    }
                 }
             }
             _isLoadingBook.value = false

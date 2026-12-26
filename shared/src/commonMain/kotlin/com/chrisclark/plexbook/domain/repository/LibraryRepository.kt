@@ -5,6 +5,7 @@ import com.chrisclark.plexbook.data.local.BookEntity
 import com.chrisclark.plexbook.data.local.ChapterDao
 import com.chrisclark.plexbook.data.local.ChapterEntity
 import com.chrisclark.plexbook.data.local.PlaybackPositionDao
+import com.chrisclark.plexbook.data.local.PodcastNowPlayingDao
 import com.chrisclark.plexbook.data.local.TrackDao
 import com.chrisclark.plexbook.data.local.TrackEntity
 import com.chrisclark.plexbook.data.local.toDomain
@@ -16,6 +17,7 @@ import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.BookWithProgress
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.PLEX_PLAYLIST_SECTION_KEY
+import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
 import com.chrisclark.plexbook.domain.model.PlaybackPosition
 import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.model.isAudiobookSectionTitle
@@ -40,6 +42,7 @@ class LibraryRepository(
     private val trackDao: TrackDao,
     private val chapterDao: ChapterDao,
     private val positionDao: PlaybackPositionDao,
+    private val podcastNowPlayingDao: PodcastNowPlayingDao,
     private val plexApiClient: PlexApiClient,
     private val preferencesRepository: PreferencesRepository,
     private val networkMonitor: NetworkMonitor,
@@ -58,8 +61,12 @@ class LibraryRepository(
             rows.map { it.toDomain() }
         }
 
-    suspend fun getBookById(bookId: String): Book? =
-        bookDao.getBookById(bookId)?.toDomain()
+    suspend fun getBookById(bookId: String): Book? {
+        if (bookId == PODCAST_NOW_PLAYING_BOOK_ID) {
+            return loadPodcastNowPlayingDetails()?.book
+        }
+        return bookDao.getBookById(bookId)?.toDomain()
+    }
 
     suspend fun getContinueListeningBooks(): List<Book> =
         bookDao.getContinueListeningBooks().map { it.toDomain() }
@@ -195,13 +202,20 @@ class LibraryRepository(
      * Loads full track & chapter details for a book, fetching from Plex or parsing MP4/M4B atoms if needed.
      */
     suspend fun loadBookDetails(bookId: String, forceRefreshTracks: Boolean = false): LoadedBookDetails? {
+        if (bookId == PODCAST_NOW_PLAYING_BOOK_ID) {
+            return loadPodcastNowPlayingDetails()
+        }
         val bookEntity = bookDao.getBookById(bookId) ?: return null
         var book = bookEntity.toDomain()
         var tracks = trackDao.getTracksForBook(bookId).map { it.toDomain() }
         var chapters = chapterDao.getChaptersForBook(bookId).map { it.toDomain() }
         val position = positionDao.getPosition(bookId)?.toDomain()
 
-        if (book.source == BookSource.PLEX && (tracks.isEmpty() || forceRefreshTracks) && networkMonitor.isOnline.value) {
+        val needsPlaylistTrackThumbs = book.isPlaylistItem &&
+            tracks.isNotEmpty() &&
+            tracks.all { it.thumbUrl.isNullOrBlank() }
+
+        if (book.source == BookSource.PLEX && (tracks.isEmpty() || forceRefreshTracks || needsPlaylistTrackThumbs) && networkMonitor.isOnline.value) {
             val prefs = preferencesRepository.preferences.first()
             val token = prefs.plexToken
             val serverUrl = prefs.plexServerUrl
@@ -250,6 +264,12 @@ class LibraryRepository(
                             trackDto.title.ifBlank { "Track ${idx + 1}" }
                         }
 
+                        val trackThumbUrl = plexApiClient.getThumbUrl(
+                            serverUrl,
+                            trackDto.thumb?.takeIf { it.isNotBlank() } ?: trackDto.parentThumb,
+                            token
+                        )
+
                         newTrackEntities.add(
                             TrackEntity(
                                 id = trackId,
@@ -261,7 +281,8 @@ class LibraryRepository(
                                 localUri = existingTracksById[trackId]?.localUri
                                     ?: existingTracksById["${book.id}-track-${trackDto.ratingKey.ifBlank { idx.toString() }}"]?.localUri
                                     ?: canonicalKey?.let { existingTracksByCanonicalKey[it]?.localUri },
-                                container = container
+                                container = container,
+                                thumbUrl = trackThumbUrl ?: existingTracksById[trackId]?.thumbUrl
                             )
                         )
 
@@ -461,6 +482,71 @@ class LibraryRepository(
             }
         }
         return result
+    }
+
+    private suspend fun loadPodcastNowPlayingDetails(): LoadedBookDetails? {
+        val items = podcastNowPlayingDao.getNowPlayingItems().map { it.toDomain() }
+        if (items.isEmpty()) return null
+
+        val playableItems = if (networkMonitor.isOnline.value) {
+            items
+        } else {
+            items.filter { it.isDownloaded }
+        }
+        if (playableItems.isEmpty()) return null
+
+        val tracks = playableItems.mapIndexed { queueIndex, item ->
+            Track(
+                id = item.trackId,
+                bookId = item.bookId,
+                trackIndex = queueIndex,
+                title = item.episodeTitle,
+                durationMs = item.durationMs,
+                streamUrl = item.streamUrl,
+                localUri = item.localUri,
+                container = item.container,
+                publishedAt = item.publishedAt,
+                description = item.description,
+                isArchived = false,
+                isFinished = false,
+                positionMs = item.positionMs
+            )
+        }
+        val chapters = playableItems.mapIndexed { queueIndex, item ->
+            Chapter(
+                id = "$PODCAST_NOW_PLAYING_BOOK_ID-ch-$queueIndex",
+                bookId = PODCAST_NOW_PLAYING_BOOK_ID,
+                trackIndex = queueIndex,
+                chapterIndex = queueIndex,
+                title = if (item.podcastTitle.isNotBlank()) {
+                    "${item.episodeTitle} \u2014 ${item.podcastTitle}"
+                } else {
+                    item.episodeTitle
+                },
+                startOffsetMs = 0L,
+                endOffsetMs = item.durationMs.takeIf { it > 0L }
+            )
+        }
+        val first = playableItems.first()
+        val totalDurationMs = tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
+        val virtualBook = Book(
+            id = PODCAST_NOW_PLAYING_BOOK_ID,
+            source = BookSource.PODCAST,
+            title = "Now Playing",
+            sortTitle = "now playing",
+            author = first.podcastTitle,
+            thumbUrl = first.podcastThumbUrl,
+            cachedThumbPath = first.podcastCachedThumbPath,
+            totalDurationMs = totalDurationMs,
+            isDownloaded = playableItems.all { it.isDownloaded },
+            librarySectionTitle = "Podcasts"
+        )
+        return LoadedBookDetails(
+            book = virtualBook,
+            tracks = tracks,
+            chapters = chapters,
+            position = null
+        )
     }
 
     suspend fun disconnectPlex() {

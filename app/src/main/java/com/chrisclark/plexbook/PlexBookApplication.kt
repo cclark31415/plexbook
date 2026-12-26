@@ -12,8 +12,8 @@ class PlexBookApplication : Application(), Configuration.Provider {
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
-            .setExecutor(Executors.newFixedThreadPool(8))
-            .setTaskExecutor(Executors.newFixedThreadPool(8))
+            .setExecutor(Executors.newFixedThreadPool(3))
+            .setTaskExecutor(Executors.newFixedThreadPool(3))
             .build()
 
     override fun onCreate() {

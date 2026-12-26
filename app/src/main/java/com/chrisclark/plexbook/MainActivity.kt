@@ -66,6 +66,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val opmlPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    libraryViewModel.importPodcastOpmlFromUri(uri.toString())
+                }
+            }
+
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
             ) { _ -> }
@@ -93,6 +101,18 @@ class MainActivity : ComponentActivity() {
                     layoutInfo = layoutInfo,
                     onPickLocalFiles = { filePickerLauncher.launch(arrayOf("audio/*")) },
                     onPickLocalFolder = { folderPickerLauncher.launch(null) },
+                    onPickOpmlFile = {
+                        opmlPickerLauncher.launch(
+                            arrayOf(
+                                "text/xml",
+                                "application/xml",
+                                "text/x-opml",
+                                "application/octet-stream",
+                                "text/plain",
+                                "*/*"
+                            )
+                        )
+                    },
                     onThemeChanged = { isDark ->
                         val style = if (isDark) {
                             SystemBarStyle.dark(Color.TRANSPARENT)
