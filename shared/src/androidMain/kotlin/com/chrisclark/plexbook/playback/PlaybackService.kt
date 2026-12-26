@@ -8,6 +8,7 @@ import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -99,6 +100,80 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
 
         private const val SEEK_INCREMENT_MS = 30_000L
         private const val POSITION_SAVE_INTERVAL_MS = 5_000L
+
+        internal data class MediaButtonSpec(
+            val action: String,
+            val displayName: String,
+            val icon: Int,
+            val slot: Int
+        )
+
+        /**
+         * Builds the ordered button specification for Android Auto's dashboard widget and
+         * Now Playing interface:
+         * - Audiobooks: -30s in [CommandButton.SLOT_BACK] and +30s in [CommandButton.SLOT_FORWARD],
+         *   with Previous/Next Chapter in [CommandButton.SLOT_OVERFLOW] when multiple chapters exist.
+         * - Music & playlists: empty list so standard Previous/Next track controls occupy the
+         *   primary back/forward slots.
+         */
+        internal fun buildMediaButtonSpecs(
+            isAudiobook: Boolean,
+            hasMultipleChapters: Boolean
+        ): List<MediaButtonSpec> {
+            if (!isAudiobook) return emptyList()
+            val specs = mutableListOf(
+                MediaButtonSpec(
+                    action = ACTION_REWIND_30,
+                    displayName = "Rewind 30s",
+                    icon = CommandButton.ICON_SKIP_BACK_30,
+                    slot = CommandButton.SLOT_BACK
+                ),
+                MediaButtonSpec(
+                    action = ACTION_FORWARD_30,
+                    displayName = "Forward 30s",
+                    icon = CommandButton.ICON_SKIP_FORWARD_30,
+                    slot = CommandButton.SLOT_FORWARD
+                )
+            )
+            if (hasMultipleChapters) {
+                specs.add(
+                    MediaButtonSpec(
+                        action = ACTION_PREV_CHAPTER,
+                        displayName = "Previous Chapter",
+                        icon = CommandButton.ICON_PREVIOUS,
+                        slot = CommandButton.SLOT_OVERFLOW
+                    )
+                )
+                specs.add(
+                    MediaButtonSpec(
+                        action = ACTION_NEXT_CHAPTER,
+                        displayName = "Next Chapter",
+                        icon = CommandButton.ICON_NEXT,
+                        slot = CommandButton.SLOT_OVERFLOW
+                    )
+                )
+            }
+            return specs
+        }
+
+        internal fun buildMediaButtonPreferences(
+            isAudiobook: Boolean,
+            hasMultipleChapters: Boolean
+        ): ImmutableList<CommandButton> {
+            val specs = buildMediaButtonSpecs(isAudiobook, hasMultipleChapters)
+            if (specs.isEmpty()) return ImmutableList.of()
+            val buttons = ImmutableList.builder<CommandButton>()
+            for (spec in specs) {
+                buttons.add(
+                    CommandButton.Builder(spec.icon)
+                        .setDisplayName(spec.displayName)
+                        .setSessionCommand(SessionCommand(spec.action, Bundle.EMPTY))
+                        .setSlots(spec.slot)
+                        .build()
+                )
+            }
+            return buttons.build()
+        }
     }
 
     private val libraryRepository: LibraryRepository by inject()
@@ -163,7 +238,8 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         exoPlayer.addListener(playerListener)
         player = exoPlayer
 
-        val customButtons = buildCustomButtons()
+        val sessionPlayer = createSessionPlayer(exoPlayer)
+        val initialButtonPrefs = buildMediaButtonPreferencesForCurrentBook()
         val sessionActivityIntent = packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
             launchIntent.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             PendingIntent.getActivity(
@@ -174,8 +250,8 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
             )
         }
 
-        val sessionBuilder = MediaLibrarySession.Builder(this, exoPlayer, libraryCallback)
-            .setCustomLayout(customButtons)
+        val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
+            .setMediaButtonPreferences(initialButtonPrefs)
         if (sessionActivityIntent != null) {
             sessionBuilder.setSessionActivity(sessionActivityIntent)
         }
@@ -192,16 +268,64 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         startTicker()
     }
 
-    private fun buildCustomButtons(): ImmutableList<CommandButton> {
-        val rewindBtn = CommandButton.Builder(CommandButton.ICON_SKIP_BACK_30)
-            .setDisplayName("Rewind 30s")
-            .setSessionCommand(rewindCommand)
-            .build()
-        val forwardBtn = CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30)
-            .setDisplayName("Forward 30s")
-            .setSessionCommand(forwardCommand)
-            .build()
-        return ImmutableList.of(rewindBtn, forwardBtn)
+    private fun isCurrentBookAudiobook(): Boolean {
+        return activeBook?.isAudiobookLibraryItem ?: true
+    }
+
+    private fun buildMediaButtonPreferencesForCurrentBook(): ImmutableList<CommandButton> {
+        val hasMultipleChapters = activeChapters.size > 1 || activeTracks.size > 1
+        return buildMediaButtonPreferences(
+            isAudiobook = isCurrentBookAudiobook(),
+            hasMultipleChapters = hasMultipleChapters
+        )
+    }
+
+    private fun updateMediaButtonPreferencesForActiveBook() {
+        mediaLibrarySession?.setMediaButtonPreferences(buildMediaButtonPreferencesForCurrentBook())
+    }
+
+    private fun createSessionPlayer(exoPlayer: ExoPlayer): Player {
+        return object : ForwardingPlayer(exoPlayer) {
+            override fun seekBack() {
+                seekByDelta(-SEEK_INCREMENT_MS)
+            }
+
+            override fun seekForward() {
+                seekByDelta(SEEK_INCREMENT_MS)
+            }
+
+            override fun seekToPrevious() {
+                if (isCurrentBookAudiobook()) {
+                    seekByDelta(-SEEK_INCREMENT_MS)
+                } else {
+                    super.seekToPrevious()
+                }
+            }
+
+            override fun seekToPreviousMediaItem() {
+                if (isCurrentBookAudiobook()) {
+                    seekByDelta(-SEEK_INCREMENT_MS)
+                } else {
+                    super.seekToPreviousMediaItem()
+                }
+            }
+
+            override fun seekToNext() {
+                if (isCurrentBookAudiobook()) {
+                    seekByDelta(SEEK_INCREMENT_MS)
+                } else {
+                    super.seekToNext()
+                }
+            }
+
+            override fun seekToNextMediaItem() {
+                if (isCurrentBookAudiobook()) {
+                    seekByDelta(SEEK_INCREMENT_MS)
+                } else {
+                    super.seekToNextMediaItem()
+                }
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -430,6 +554,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         activeTracks = details.tracks
         activeChapters = details.chapters
         lastChapterIndex = -1
+        updateMediaButtonPreferencesForActiveBook()
 
         val startTrack = (requestedTrackIndex ?: details.position?.trackIndex ?: 0)
             .coerceIn(0, details.tracks.lastIndex)
@@ -489,7 +614,13 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 .setTotalTrackCount(tracks.size)
                 .setIsBrowsable(false)
                 .setIsPlayable(true)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)
+                .setMediaType(
+                    if (book.isAudiobookLibraryItem) {
+                        MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER
+                    } else {
+                        MediaMetadata.MEDIA_TYPE_MUSIC
+                    }
+                )
                 .apply { if (artUri != null) setArtworkUri(artUri) }
                 .build()
             MediaItem.Builder()
@@ -590,7 +721,13 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
             .setAlbumTitle(book.title)
             .setIsBrowsable(false)
             .setIsPlayable(true)
-            .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK)
+            .setMediaType(
+                when {
+                    book.isPlaylistItem -> MediaMetadata.MEDIA_TYPE_PLAYLIST
+                    book.isMusicLibraryItem -> MediaMetadata.MEDIA_TYPE_ALBUM
+                    else -> MediaMetadata.MEDIA_TYPE_AUDIO_BOOK
+                }
+            )
             .apply { if (artUri != null) setArtworkUri(artUri) }
             .build()
         return MediaItem.Builder()
@@ -618,7 +755,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
-                .setCustomLayout(buildCustomButtons())
+                .setMediaButtonPreferences(buildMediaButtonPreferencesForCurrentBook())
                 .build()
         }
 
@@ -662,6 +799,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                     activeTracks = emptyList()
                     activeChapters = emptyList()
                     lastChapterIndex = -1
+                    updateMediaButtonPreferencesForActiveBook()
                     PlaybackStateHolder.set(PlaybackState())
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -762,6 +900,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 activeTracks = details.tracks
                 activeChapters = details.chapters
                 lastChapterIndex = -1
+                updateMediaButtonPreferencesForActiveBook()
 
                 val resumeTrack = (details.position?.trackIndex ?: 0)
                     .coerceIn(0, (details.tracks.lastIndex).coerceAtLeast(0))
@@ -794,6 +933,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 activeTracks = details.tracks
                 activeChapters = details.chapters
                 lastChapterIndex = -1
+                updateMediaButtonPreferencesForActiveBook()
 
                 val resumeTrack = (details.position?.trackIndex ?: 0)
                     .coerceIn(0, (details.tracks.lastIndex).coerceAtLeast(0))

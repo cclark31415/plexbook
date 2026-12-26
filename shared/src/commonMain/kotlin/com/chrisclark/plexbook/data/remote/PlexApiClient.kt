@@ -33,7 +33,7 @@ class PlexApiClient(
 ) {
     companion object {
         private const val PLEX_PRODUCT = "PlexBook"
-        private const val PLEX_VERSION = "2.2.0"
+        private const val PLEX_VERSION = "2.2.1"
         const val GITHUB_ISSUES_URL = "https://github.com/cclark31415/plexbook/issues"
         private const val GITHUB_LATEST_RELEASE_URL =
             "https://api.github.com/repos/cclark31415/plexbook/releases/latest"

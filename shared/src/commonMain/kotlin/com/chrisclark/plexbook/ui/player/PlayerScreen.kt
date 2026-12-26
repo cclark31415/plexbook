@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -75,6 +76,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -365,22 +368,31 @@ fun PlayerScreen(
 
             layoutInfo.useTwoPanePlayer -> {
                 // Open Pixel Fold / Book posture / Tablet (>= 700dp):
-                // 2-column CSS grid — Left: square art up to 380dp; Right: left-aligned meta, progress, controls & extras
-                Box(
+                // 2-column grid — Left: generously sized square art/spectrum; Right: meta, progress, controls & extras
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 28.dp, vertical = 20.dp),
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val spacerWidth = (layoutInfo.hingeSizeDp + 28).coerceAtLeast(28).dp
+                    val rowMaxWidth = minOf(maxWidth, 1120.dp)
+                    val leftPaneWidth = ((rowMaxWidth - spacerWidth) * 0.50f).coerceAtLeast(220.dp)
+                    val twoPaneArtSize = minOf(
+                        leftPaneWidth * 0.96f,
+                        maxHeight * 0.78f,
+                        460.dp
+                    ).coerceAtLeast(220.dp)
+
                     Row(
                         modifier = Modifier
-                            .widthIn(max = 1040.dp)
+                            .widthIn(max = 1120.dp)
                             .fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .weight(0.95f)
+                                .weight(1f)
                                 .fillMaxHeight(),
                             contentAlignment = Alignment.Center
                         ) {
@@ -390,21 +402,18 @@ fun PlayerScreen(
                                 spectrumBandsFlow = spectrumBandsFlow,
                                 isPlaying = playback.isPlaying,
                                 onToggleSpectrum = onToggleSpectrum,
-                                modifier = Modifier
-                                    .widthIn(max = 380.dp)
-                                    .fillMaxWidth(0.92f)
-                                    .aspectRatio(1f)
+                                modifier = Modifier.size(twoPaneArtSize)
                             )
                         }
 
-                        Spacer(modifier = Modifier.width((layoutInfo.hingeSizeDp + 32).coerceAtLeast(32).dp))
+                        Spacer(modifier = Modifier.width(spacerWidth))
 
                         Column(
                             modifier = Modifier
-                                .weight(1.05f)
+                                .weight(1f)
                                 .verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.Start,
-                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                            verticalArrangement = Arrangement.spacedBy(22.dp)
                         ) {
                             BookHeaderMeta(
                                 book = book,
@@ -418,6 +427,8 @@ fun PlayerScreen(
                             PlayerControlsSection(
                                 uiState = uiState,
                                 isWide = true,
+                                sectionSpacing = 20.dp,
+                                playButtonSize = 66.dp,
                                 onTogglePlayPause = onTogglePlayPause,
                                 onRewind30 = onRewind30,
                                 onForward30 = onForward30,
@@ -440,60 +451,86 @@ fun PlayerScreen(
             }
 
             else -> {
-                // Compact Phone / Closed Pixel Fold Cover screen:
-                // Matches `.player-view` compact layout so art + info + scrubber + controls + extras fit cleanly
-                val compactArtSize = minOf(
-                    250f,
-                    layoutInfo.widthDp * 0.60f,
-                    layoutInfo.heightDp * 0.30f
-                ).coerceAtLeast(160f).dp
+                // Phone / Closed Pixel Fold Cover screen:
+                // Scales artwork/spectrum generously in both X & Y on larger phones and distributes sections evenly vertically
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val viewportWidth = maxWidth
+                    val viewportHeight = maxHeight
+                    val isLargePhone = viewportWidth >= 400.dp || viewportHeight >= 760.dp
+                    val horizontalPadding = if (viewportWidth >= 400.dp) 22.dp else 18.dp
+                    val verticalPadding = if (viewportHeight >= 760.dp) 18.dp else 12.dp
+                    val contentWidth = (viewportWidth - horizontalPadding * 2).coerceAtLeast(180.dp)
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    ArtworkOrSpectrumBox(
-                        book = book,
-                        showSpectrum = uiState.preferences.spectrumEnabled,
-                        spectrumBandsFlow = spectrumBandsFlow,
-                        isPlaying = playback.isPlaying,
-                        onToggleSpectrum = onToggleSpectrum,
-                        modifier = Modifier.size(compactArtSize)
+                    val maxArtWidth = contentWidth * 0.94f
+                    val maxArtHeight = minOf(
+                        viewportHeight * 0.44f,
+                        (viewportHeight - 350.dp).coerceAtLeast(172.dp)
                     )
+                    val compactArtSize = minOf(maxArtWidth, maxArtHeight, 420.dp).coerceAtLeast(172.dp)
 
-                    BookHeaderMeta(
-                        book = book,
-                        downloadedTrackCount = uiState.downloadedTrackCount,
-                        totalTrackCount = uiState.effectiveTracks.size,
-                        areAllTracksDownloaded = uiState.areAllTracksDownloaded,
-                        isWide = false,
-                        textAlign = TextAlign.Center,
-                        onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
-                    )
+                    val controlSpacing = when {
+                        viewportHeight >= 760.dp -> 22.dp
+                        viewportHeight >= 660.dp -> 18.dp
+                        else -> 14.dp
+                    }
+                    val minSectionGap = if (isLargePhone) 16.dp else 12.dp
 
-                    PlayerControlsSection(
-                        uiState = uiState,
-                        isWide = false,
-                        onTogglePlayPause = onTogglePlayPause,
-                        onRewind30 = onRewind30,
-                        onForward30 = onForward30,
-                        onPrevChapter = onPrevChapter,
-                        onNextChapter = onNextChapter,
-                        onSeekFraction = onSeekFraction,
-                        onToggleProgressScope = onToggleProgressScope,
-                        onToggleTimeDisplayMode = onToggleTimeDisplayMode,
-                        onOpenChapters = { showChapterSheet = true },
-                        onOpenSpeed = { showSpeedDialog = true },
-                        onDownloadBook = onDownloadBook,
-                        onCancelDownload = { onCancelDownload(book.id) },
-                        onDownloadTrack = onDownloadTrack,
-                        onCancelTrackDownload = onCancelTrackDownload,
-                        onPromptDeleteTrack = { trackPendingDelete = it }
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = viewportHeight)
+                                .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = spacedEvenlyAtLeast(minSectionGap)
+                        ) {
+                            ArtworkOrSpectrumBox(
+                                book = book,
+                                showSpectrum = uiState.preferences.spectrumEnabled,
+                                spectrumBandsFlow = spectrumBandsFlow,
+                                isPlaying = playback.isPlaying,
+                                onToggleSpectrum = onToggleSpectrum,
+                                modifier = Modifier.size(compactArtSize)
+                            )
+
+                            BookHeaderMeta(
+                                book = book,
+                                downloadedTrackCount = uiState.downloadedTrackCount,
+                                totalTrackCount = uiState.effectiveTracks.size,
+                                areAllTracksDownloaded = uiState.areAllTracksDownloaded,
+                                isWide = false,
+                                isLargePhone = isLargePhone,
+                                textAlign = TextAlign.Center,
+                                onPromptDeleteDownload = { showDeleteDownloadConfirm = true }
+                            )
+
+                            PlayerControlsSection(
+                                uiState = uiState,
+                                isWide = false,
+                                sectionSpacing = controlSpacing,
+                                playButtonSize = if (isLargePhone) 66.dp else 60.dp,
+                                onTogglePlayPause = onTogglePlayPause,
+                                onRewind30 = onRewind30,
+                                onForward30 = onForward30,
+                                onPrevChapter = onPrevChapter,
+                                onNextChapter = onNextChapter,
+                                onSeekFraction = onSeekFraction,
+                                onToggleProgressScope = onToggleProgressScope,
+                                onToggleTimeDisplayMode = onToggleTimeDisplayMode,
+                                onOpenChapters = { showChapterSheet = true },
+                                onOpenSpeed = { showSpeedDialog = true },
+                                onDownloadBook = onDownloadBook,
+                                onCancelDownload = { onCancelDownload(book.id) },
+                                onDownloadTrack = onDownloadTrack,
+                                onCancelTrackDownload = onCancelTrackDownload,
+                                onPromptDeleteTrack = { trackPendingDelete = it }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -681,7 +718,8 @@ private fun BookHeaderMeta(
     areAllTracksDownloaded: Boolean,
     isWide: Boolean,
     textAlign: TextAlign,
-    onPromptDeleteDownload: () -> Unit
+    onPromptDeleteDownload: () -> Unit,
+    isLargePhone: Boolean = false
 ) {
     val extendedColors = LocalPlexBookColors.current
     val alignment = if (textAlign == TextAlign.Center) Alignment.CenterHorizontally else Alignment.Start
@@ -693,8 +731,16 @@ private fun BookHeaderMeta(
         Text(
             text = book.title,
             style = MaterialTheme.typography.titleLarge.copy(
-                fontSize = if (isWide) 24.sp else 19.sp,
-                lineHeight = if (isWide) 30.sp else 24.sp,
+                fontSize = when {
+                    isWide -> 24.sp
+                    isLargePhone -> 21.sp
+                    else -> 19.sp
+                },
+                lineHeight = when {
+                    isWide -> 30.sp
+                    isLargePhone -> 26.sp
+                    else -> 24.sp
+                },
                 fontWeight = FontWeight.Bold
             ),
             color = MaterialTheme.colorScheme.onSurface,
@@ -706,7 +752,11 @@ private fun BookHeaderMeta(
         Text(
             text = book.author,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = if (isWide) 16.sp else 14.sp
+                fontSize = when {
+                    isWide -> 16.sp
+                    isLargePhone -> 15.sp
+                    else -> 14.sp
+                }
             ),
             color = extendedColors.muted,
             textAlign = textAlign,
@@ -837,7 +887,9 @@ private fun PlayerControlsSection(
     onCancelDownload: () -> Unit,
     onDownloadTrack: (String) -> Unit,
     onCancelTrackDownload: (String) -> Unit,
-    onPromptDeleteTrack: (Track) -> Unit
+    onPromptDeleteTrack: (Track) -> Unit,
+    sectionSpacing: Dp = 16.dp,
+    playButtonSize: Dp = if (isWide) 64.dp else 60.dp
 ) {
     val playback = uiState.playbackState
     val book = playback.book
@@ -926,7 +978,7 @@ private fun PlayerControlsSection(
             )
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height((sectionSpacing - 2.dp).coerceAtLeast(12.dp)))
 
         // Transport Controls matching `.player-controls`:
         // subtle prev/next chapter icons flanking pill `-30s`, prominent Plex gold Play/Pause circle, pill `+30s`
@@ -960,7 +1012,7 @@ private fun PlayerControlsSection(
             FilledIconButton(
                 onClick = onTogglePlayPause,
                 modifier = Modifier
-                    .size(if (isWide) 64.dp else 60.dp)
+                    .size(playButtonSize)
                     .shadow(elevation = 4.dp, shape = CircleShape),
                 shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(
@@ -1002,7 +1054,7 @@ private fun PlayerControlsSection(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(sectionSpacing))
 
         // Extras Row matching `.player-extras`: SPEED dropdown + CHAPTER modal button
         Row(
@@ -1477,3 +1529,52 @@ private fun SpeedPickerDialog(
         }
     }
 }
+
+/**
+ * Distributes children evenly across the available height (including top/bottom breathing room)
+ * while guaranteeing at least [minSpace] between adjacent items and degrading cleanly to
+ * top-aligned fixed spacing when the content needs to scroll on compact screens.
+ */
+private fun spacedEvenlyAtLeast(minSpace: Dp): Arrangement.Vertical =
+    object : Arrangement.Vertical {
+        override val spacing: Dp = minSpace
+
+        override fun Density.arrange(
+            totalSize: Int,
+            sizes: IntArray,
+            outPositions: IntArray
+        ) {
+            if (sizes.isEmpty()) return
+            val minSpacePx = minSpace.roundToPx()
+            val contentSize = sizes.sum()
+            val minInnerTotal = contentSize + minSpacePx * (sizes.size - 1)
+            val minOuterTotal = contentSize + minSpacePx * (sizes.size + 1)
+
+            when {
+                totalSize <= minInnerTotal -> {
+                    var y = 0
+                    for (i in sizes.indices) {
+                        outPositions[i] = y
+                        y += sizes[i] + minSpacePx
+                    }
+                }
+
+                totalSize <= minOuterTotal -> {
+                    var y = (totalSize - minInnerTotal) / 2
+                    for (i in sizes.indices) {
+                        outPositions[i] = y
+                        y += sizes[i] + minSpacePx
+                    }
+                }
+
+                else -> {
+                    val gap = (totalSize - contentSize).toFloat() / (sizes.size + 1)
+                    var y = gap
+                    for (i in sizes.indices) {
+                        outPositions[i] = y.toInt()
+                        y += sizes[i] + gap
+                    }
+                }
+            }
+        }
+    }

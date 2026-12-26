@@ -20,7 +20,7 @@ Download the latest pre-compiled Android APK (`PlexBook-v<version>.apk` or `Plex
 
 To install (sideload) the `.apk` file directly on your Android phone or tablet:
 
-1. **Download the APK:** Open the download link above in Chrome or your preferred mobile browser on your Android device and download `PlexBook-v2.2.0.apk` (or `PlexBook-debug.apk`).
+1. **Download the APK:** Open the download link above in Chrome or your preferred mobile browser on your Android device and download `PlexBook-v2.2.1.apk` (or `PlexBook-debug.apk`).
 2. **Allow Installation from Unknown Sources:**
    - When you tap the downloaded `.apk` file, Android will prompt you to allow installing apps from your browser or file manager.
    - Follow the prompt to toggle **"Allow from this source"** for your browser/file manager.
