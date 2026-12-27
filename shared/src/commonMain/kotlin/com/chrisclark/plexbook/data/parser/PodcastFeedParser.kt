@@ -448,12 +448,15 @@ object PodcastFeedParser {
     private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp", "3g2", "ts", "avi")
 
     internal fun inferAudioContainer(audioUrl: String, mimeType: String?): String {
+        val mime = mimeType?.trim()?.lowercase().orEmpty()
         val cleanPath = audioUrl.substringBefore('?').substringBefore('#')
         val urlExt = cleanPath.substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
+        if (urlExt == "mp4" && mime.startsWith("audio/")) {
+            return "m4a"
+        }
         if (urlExt in AUDIO_EXTENSIONS || urlExt in VIDEO_EXTENSIONS) {
             return urlExt
         }
-        val mime = mimeType?.lowercase().orEmpty()
         return when {
             mime.startsWith("video/") -> when {
                 mime.contains("m4v") -> "m4v"

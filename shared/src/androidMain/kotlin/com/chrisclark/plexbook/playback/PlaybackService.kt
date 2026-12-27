@@ -214,6 +214,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     private var lastSavedAtMs: Long = 0L
     private var activePodcastTrackIndex: Int = -1
     private var currentHasVideoTrack: Boolean = false
+    private var currentTracksInspected: Boolean = false
     private var currentVideoAspectRatio: Float = 16f / 9f
     private val handledFinishedPodcastTrackIds = mutableSetOf<String>()
     private val archivedPodcastTrackIds = mutableSetOf<String>()
@@ -457,6 +458,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
             }
             activePodcastTrackIndex = newTrackIndex
             currentHasVideoTrack = false
+            currentTracksInspected = false
             currentVideoAspectRatio = 16f / 9f
             updateAuthHeaderForTrack(activeBook, activeTracks.getOrNull(newTrackIndex))
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
@@ -467,6 +469,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            if (tracks.groups.isEmpty()) return
             val hasPlayableVideo = tracks.groups.any { group ->
                 if (group.type != C.TRACK_TYPE_VIDEO || !group.isSupported) return@any false
                 (0 until group.length).any { idx ->
@@ -474,7 +477,8 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                     mime.startsWith("video/") && !mime.contains("mjpeg")
                 }
             }
-            if (hasPlayableVideo != currentHasVideoTrack) {
+            if (hasPlayableVideo != currentHasVideoTrack || !currentTracksInspected) {
+                currentTracksInspected = true
                 currentHasVideoTrack = hasPlayableVideo
                 syncPlaybackState(updateChapterMetadata = false)
             }
@@ -484,6 +488,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
             if (videoSize.width > 0 && videoSize.height > 0) {
                 val ratio = ((videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat())
                     .coerceIn(0.4f, 3.0f)
+                currentTracksInspected = true
                 currentHasVideoTrack = true
                 if (kotlin.math.abs(ratio - currentVideoAspectRatio) > 0.01f) {
                     currentVideoAspectRatio = ratio
@@ -595,6 +600,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                 playbackSpeed = p.playbackParameters.speed,
                 error = null,
                 hasVideoTrack = currentHasVideoTrack,
+                tracksInspected = currentTracksInspected,
                 videoAspectRatio = currentVideoAspectRatio
             )
         )
@@ -782,6 +788,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
             val targetIndex = (currentIdx - removedBeforeCurrent).coerceIn(0, remainingCount - 1)
             removeTracksFromQueue(matchingIndices, targetIndex)
             currentHasVideoTrack = false
+            currentTracksInspected = false
             currentVideoAspectRatio = 16f / 9f
             val nextTrack = activeTracks.getOrNull(targetIndex)
             updateAuthHeaderForTrack(book, nextTrack)
@@ -873,6 +880,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         activePodcastTrackIndex = -1
         lastChapterIndex = -1
         currentHasVideoTrack = false
+        currentTracksInspected = false
         currentVideoAspectRatio = 16f / 9f
         updateMediaButtonPreferencesForActiveBook()
         PlaybackStateHolder.set(PlaybackState(clearedByPodcastFinish = clearedByPodcastFinish))
@@ -993,6 +1001,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
             .coerceIn(0, details.tracks.lastIndex)
         activePodcastTrackIndex = startTrack
         currentHasVideoTrack = false
+        currentTracksInspected = false
         currentVideoAspectRatio = 16f / 9f
         updateAuthHeaderForTrack(details.book, details.tracks.getOrNull(startTrack))
         val startPos = when {

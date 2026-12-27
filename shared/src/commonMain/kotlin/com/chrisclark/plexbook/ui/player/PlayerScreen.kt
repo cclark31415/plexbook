@@ -1063,7 +1063,7 @@ private fun ArtworkOrSpectrumBox(
                 SpectrumCanvas(
                     snapshot = spectrumSnapshot,
                     isPlaying = isPlaying,
-                    showToggleHint = !isVideoAvailable,
+                    showToggleHint = false,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1112,62 +1112,57 @@ private fun ArtworkOrSpectrumBox(
             }
         }
 
-        if (isVideoAvailable) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.64f),
-                border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f)),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 8.dp)
+        val visualModeOptions = availableVisualModes(isVideoAvailable)
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.64f),
+            border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    listOf(
-                        PlayerVisualMode.ARTWORK,
-                        PlayerVisualMode.SPECTRUM,
-                        PlayerVisualMode.VIDEO
-                    ).forEach { mode ->
-                        val label = when (mode) {
-                            PlayerVisualMode.ARTWORK -> "Art"
-                            PlayerVisualMode.SPECTRUM -> "Spectrum"
-                            PlayerVisualMode.VIDEO -> "Video"
-                        }
-                        val icon = when (mode) {
-                            PlayerVisualMode.ARTWORK -> Icons.Rounded.Album
-                            PlayerVisualMode.SPECTRUM -> Icons.Rounded.GraphicEq
-                            PlayerVisualMode.VIDEO -> Icons.Rounded.Videocam
-                        }
-                        val selected = mode == visualMode
-                        Surface(
-                            onClick = { onSelectVisualMode(mode) },
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (selected) extendedColors.accent else androidx.compose.ui.graphics.Color.Transparent
+                visualModeOptions.forEach { mode ->
+                    val label = when (mode) {
+                        PlayerVisualMode.ARTWORK -> "Art"
+                        PlayerVisualMode.SPECTRUM -> "Spectrum"
+                        PlayerVisualMode.VIDEO -> "Video"
+                    }
+                    val icon = when (mode) {
+                        PlayerVisualMode.ARTWORK -> Icons.Rounded.Album
+                        PlayerVisualMode.SPECTRUM -> Icons.Rounded.GraphicEq
+                        PlayerVisualMode.VIDEO -> Icons.Rounded.Videocam
+                    }
+                    val selected = mode == visualMode
+                    Surface(
+                        onClick = { onSelectVisualMode(mode) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) extendedColors.accent else androidx.compose.ui.graphics.Color.Transparent
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = null,
-                                    tint = if (selected) WarmLightText else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = if (selected) WarmLightText else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (selected) WarmLightText else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) WarmLightText else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }

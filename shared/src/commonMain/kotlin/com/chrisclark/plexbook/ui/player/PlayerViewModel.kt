@@ -622,6 +622,20 @@ internal fun resolveLastPodcastTarget(
             ?.book
 }
 
+internal fun availableVisualModes(isVideoAvailable: Boolean): List<PlayerVisualMode> =
+    if (isVideoAvailable) {
+        listOf(
+            PlayerVisualMode.ARTWORK,
+            PlayerVisualMode.SPECTRUM,
+            PlayerVisualMode.VIDEO
+        )
+    } else {
+        listOf(
+            PlayerVisualMode.ARTWORK,
+            PlayerVisualMode.SPECTRUM
+        )
+    }
+
 internal fun resolveEffectiveVisualMode(
     isVideoAvailable: Boolean,
     videoDisplayRequested: Boolean,

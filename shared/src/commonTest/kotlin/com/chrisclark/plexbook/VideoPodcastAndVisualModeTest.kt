@@ -1,9 +1,12 @@
 package com.chrisclark.plexbook
 
 import com.chrisclark.plexbook.data.parser.PodcastFeedParser
+import com.chrisclark.plexbook.domain.model.Book
+import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.PlayerVisualMode
 import com.chrisclark.plexbook.domain.model.Track
+import com.chrisclark.plexbook.ui.player.availableVisualModes
 import com.chrisclark.plexbook.ui.player.nextVisualMode
 import com.chrisclark.plexbook.ui.player.resolveEffectiveVisualMode
 import kotlin.test.Test
@@ -151,6 +154,99 @@ class VideoPodcastAndVisualModeTest {
                 videoDisplayRequested = true,
                 spectrumEnabled = true
             )
+        )
+
+        // Visual mode choices: Art & Spectrum for non-video; Art, Spectrum & Video for video
+        assertEquals(
+            listOf(PlayerVisualMode.ARTWORK, PlayerVisualMode.SPECTRUM),
+            availableVisualModes(isVideoAvailable = false)
+        )
+        assertEquals(
+            listOf(PlayerVisualMode.ARTWORK, PlayerVisualMode.SPECTRUM, PlayerVisualMode.VIDEO),
+            availableVisualModes(isVideoAvailable = true)
+        )
+    }
+
+    @Test
+    fun audioOnlyMp4AndPlexM4bAreNotTreatedAsVideo() {
+        val plexAudiobook = Book(
+            id = "plex:1",
+            source = BookSource.PLEX,
+            title = "Dune",
+            sortTitle = "Dune",
+            author = "Frank Herbert"
+        )
+        // Plex commonly reports container="mp4" for M4B audiobooks and M4A tracks
+        val plexM4bWithMp4Container = Track(
+            id = "plex:1-track-0",
+            bookId = plexAudiobook.id,
+            trackIndex = 0,
+            title = "Dune",
+            durationMs = 3_600_000L,
+            container = "mp4",
+            streamUrl = "https://plex.example.com/library/parts/1/1/file.m4b?X-Plex-Token=abc"
+        )
+        assertFalse(plexM4bWithMp4Container.isVideoMedia)
+        assertFalse(
+            PlaybackState(
+                book = plexAudiobook,
+                tracks = listOf(plexM4bWithMp4Container),
+                currentTrackIndex = 0
+            ).isVideoAvailable
+        )
+
+        // Even an already-downloaded Plex track saved as .mp4 without a video stream is not video
+        val plexDownloadedMp4 = Track(
+            id = "plex:1-track-1",
+            bookId = plexAudiobook.id,
+            trackIndex = 0,
+            title = "Track",
+            durationMs = 120_000L,
+            container = "mp4",
+            localUri = "/data/downloads/000.mp4"
+        )
+        assertFalse(
+            PlaybackState(
+                book = plexAudiobook,
+                tracks = listOf(plexDownloadedMp4),
+                currentTrackIndex = 0
+            ).isVideoAvailable
+        )
+
+        // Audio-only podcast MP4 stops offering Video once ExoPlayer inspects tracks
+        val audioOnlyMp4 = Track(
+            id = "pod:ep:1",
+            bookId = "pod-1",
+            trackIndex = 0,
+            title = "Audio MP4",
+            durationMs = 60_000L,
+            container = "mp4"
+        )
+        assertFalse(
+            PlaybackState(
+                tracks = listOf(audioOnlyMp4),
+                currentTrackIndex = 0,
+                hasVideoTrack = false,
+                tracksInspected = true
+            ).isVideoAvailable
+        )
+        assertTrue(
+            PlaybackState(
+                tracks = listOf(audioOnlyMp4),
+                currentTrackIndex = 0,
+                hasVideoTrack = true,
+                tracksInspected = true
+            ).isVideoAvailable
+        )
+
+        // Podcast RSS enclosure with explicit audio/mp4 MIME type is inferred as m4a (non-video)
+        assertEquals(
+            "m4a",
+            PodcastFeedParser.inferAudioContainer("https://cdn.example.com/ep.mp4", "audio/mp4")
+        )
+        assertEquals(
+            "mp4",
+            PodcastFeedParser.inferAudioContainer("https://cdn.example.com/ep.mp4", "video/mp4")
         )
     }
 }

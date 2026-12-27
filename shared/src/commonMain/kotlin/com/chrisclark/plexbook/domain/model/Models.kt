@@ -200,15 +200,30 @@ val VIDEO_CONTAINER_EXTENSIONS: Set<String> = setOf(
     "mp4", "m4v", "mov", "webm", "mkv", "3gp", "3g2", "ts", "avi"
 )
 
+val AUDIO_ONLY_EXTENSIONS: Set<String> = setOf(
+    "mp3", "m4a", "m4b", "aac", "ogg", "opus", "wav", "flac", "wma"
+)
+
 fun isVideoContainer(container: String?): Boolean {
     val clean = container?.trim()?.lowercase().orEmpty()
     return clean in VIDEO_CONTAINER_EXTENSIONS || clean.startsWith("video/")
 }
 
-fun isVideoMediaUrl(url: String?): Boolean {
-    val cleanPath = url?.substringBefore('?')?.substringBefore('#') ?: return false
-    val ext = cleanPath.substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
-    return ext in VIDEO_CONTAINER_EXTENSIONS
+private fun extractMediaUrlExtension(url: String?): String {
+    val cleanPath = url?.substringBefore('?')?.substringBefore('#') ?: return ""
+    return cleanPath.substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
+}
+
+fun isTrackVideoMedia(container: String?, localUri: String?, streamUrl: String?): Boolean {
+    val localExt = extractMediaUrlExtension(localUri)
+    val streamExt = extractMediaUrlExtension(streamUrl)
+    if (localExt in VIDEO_CONTAINER_EXTENSIONS || streamExt in VIDEO_CONTAINER_EXTENSIONS) {
+        return true
+    }
+    if (localExt in AUDIO_ONLY_EXTENSIONS || streamExt in AUDIO_ONLY_EXTENSIONS) {
+        return false
+    }
+    return isVideoContainer(container)
 }
 
 enum class PlayerVisualMode {
@@ -242,7 +257,7 @@ data class Track(
         get() = !localUri.isNullOrBlank()
 
     val isVideoMedia: Boolean
-        get() = isVideoContainer(container) || isVideoMediaUrl(localUri) || isVideoMediaUrl(streamUrl)
+        get() = isTrackVideoMedia(container, localUri, streamUrl)
 }
 
 data class PodcastFeed(
@@ -299,7 +314,7 @@ data class PodcastNowPlayingItem(
         get() = !localUri.isNullOrBlank()
 
     val isVideoMedia: Boolean
-        get() = isVideoContainer(container) || isVideoMediaUrl(localUri) || isVideoMediaUrl(streamUrl)
+        get() = isTrackVideoMedia(container, localUri, streamUrl)
 }
 
 data class HomeCollectionTile(
@@ -364,6 +379,7 @@ data class PlaybackState(
     val playbackSpeed: Float = 1.0f,
     val error: String? = null,
     val hasVideoTrack: Boolean = false,
+    val tracksInspected: Boolean = false,
     val videoAspectRatio: Float = 16f / 9f,
     val clearedByPodcastFinish: Boolean = false
 ) {
@@ -374,7 +390,12 @@ data class PlaybackState(
         get() = chapters.getOrNull(currentChapterIndex)
 
     val isVideoAvailable: Boolean
-        get() = hasVideoTrack || (currentTrack?.isVideoMedia == true)
+        get() = when {
+            hasVideoTrack -> true
+            tracksInspected -> false
+            book != null && book.source == BookSource.PLEX -> false
+            else -> currentTrack?.isVideoMedia == true
+        }
 
     val totalBookDurationMs: Long
         get() {

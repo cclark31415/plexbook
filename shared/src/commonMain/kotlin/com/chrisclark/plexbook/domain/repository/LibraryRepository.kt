@@ -260,7 +260,21 @@ class LibraryRepository(
                         val durationMs = part.duration.takeIf { it > 0L }
                             ?: media.duration.takeIf { it > 0L }
                             ?: trackDto.duration.coerceAtLeast(0L)
-                        val container = part.container ?: media.container
+                        val rawContainer = part.container ?: media.container
+                        val partFileExt = part.file
+                            ?.substringAfterLast('/')
+                            ?.substringAfterLast('\\')
+                            ?.substringAfterLast('.', "")
+                            ?.trim()
+                            ?.lowercase()
+                            ?.takeIf { it.isNotBlank() }
+                        val container = if (rawContainer.equals("mp4", ignoreCase = true) &&
+                            partFileExt in setOf("m4b", "m4a")
+                        ) {
+                            partFileExt
+                        } else {
+                            rawContainer ?: partFileExt
+                        }
                         val trackDisplayTitle = if (book.isPlaylistItem) {
                             val artist = trackDto.grandparentTitle?.takeIf { it.isNotBlank() }
                                 ?: trackDto.originalTitle?.takeIf { it.isNotBlank() }
