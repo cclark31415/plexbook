@@ -216,6 +216,8 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     private var currentHasVideoTrack: Boolean = false
     private var currentVideoAspectRatio: Float = 16f / 9f
     private val handledFinishedPodcastTrackIds = mutableSetOf<String>()
+    private val archivedPodcastTrackIds = mutableSetOf<String>()
+    private var suppressTransitionCallbacks: Boolean = false
     @Volatile
     private var activePodcastAuthHeader: String? = null
 
@@ -301,6 +303,13 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
             exoPlayer.playbackParameters = PlaybackParameters(savedSpeed)
             SpectrumDataBus.setPlaybackSpeed(savedSpeed)
             PlaybackStateHolder.update { it.copy(playbackSpeed = savedSpeed) }
+        }
+
+        // Keep active playback queue and position tracking in sync when episodes are archived
+        serviceScope.launch {
+            podcastRepository.archivedEpisodeIds.collect { ids ->
+                handleArchivedEpisodes(ids)
+            }
         }
 
         startTicker()
@@ -424,6 +433,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (suppressTransitionCallbacks) return
             val previousTrackIndex = activePodcastTrackIndex
             var newTrackIndex = player?.currentMediaItemIndex ?: -1
             val book = activeBook
@@ -730,7 +740,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
     private fun finishAndStopPodcastEpisode(finishedTrack: Track?) {
         player?.playWhenReady = false
         SpectrumDataBus.clear()
-        clearActivePlaybackState(persistFirst = false)
+        clearActivePlaybackState(persistFirst = false, clearedByPodcastFinish = true)
         if (finishedTrack != null) {
             triggerPodcastEpisodeFinished(finishedTrack.bookId, finishedTrack.id)
         }
@@ -742,20 +752,111 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         val currentIdx = p.currentMediaItemIndex
         if (completedIndex >= currentIdx || completedIndex !in 0 until p.mediaItemCount) return
 
-        activeTracks = activeTracks
-            .filterIndexed { idx, _ -> idx != completedIndex }
-            .mapIndexed { newIdx, track -> track.copy(trackIndex = newIdx) }
-        activeChapters = activeChapters
-            .filterNot { it.trackIndex == completedIndex }
-            .map { ch ->
-                if (ch.trackIndex > completedIndex) ch.copy(trackIndex = ch.trackIndex - 1) else ch
-            }
-        activePodcastTrackIndex = (currentIdx - 1).coerceAtLeast(0)
-        lastChapterIndex = -1
-        p.removeMediaItem(completedIndex)
+        removeTracksFromQueue(listOf(completedIndex), (currentIdx - 1).coerceAtLeast(0))
     }
 
-    private fun clearActivePlaybackState(persistFirst: Boolean) {
+    private fun handleArchivedEpisodes(archivedIds: Set<String>) {
+        if (archivedIds.isEmpty()) return
+        archivedPodcastTrackIds.addAll(archivedIds)
+        val book = activeBook ?: return
+        if (!book.isPodcastItem) return
+        val p = player ?: return
+
+        val matchingIndices = activeTracks.indices.filter { activeTracks[it].id in archivedIds }
+        if (matchingIndices.isEmpty()) return
+
+        val currentIdx = p.currentMediaItemIndex.takeIf { it in activeTracks.indices }
+            ?: activePodcastTrackIndex
+        val isCurrentArchived = currentIdx in matchingIndices
+
+        if (isCurrentArchived) {
+            val wasPlaying = p.isPlaying || p.playWhenReady
+            val remainingCount = activeTracks.size - matchingIndices.size
+            if (remainingCount <= 0 || !book.isPodcastNowPlayingQueue) {
+                SpectrumDataBus.clear()
+                clearActivePlaybackState(persistFirst = false)
+                return
+            }
+
+            val removedBeforeCurrent = matchingIndices.count { it < currentIdx }
+            val targetIndex = (currentIdx - removedBeforeCurrent).coerceIn(0, remainingCount - 1)
+            removeTracksFromQueue(matchingIndices, targetIndex)
+            currentHasVideoTrack = false
+            currentVideoAspectRatio = 16f / 9f
+            val nextTrack = activeTracks.getOrNull(targetIndex)
+            updateAuthHeaderForTrack(book, nextTrack)
+            val resumePos = nextTrack?.positionMs?.coerceAtLeast(0L) ?: 0L
+            if (targetIndex in 0 until p.mediaItemCount) {
+                p.seekTo(targetIndex, resumePos)
+                p.playWhenReady = wasPlaying
+                if (p.playbackState == Player.STATE_IDLE) {
+                    p.prepare()
+                }
+            }
+            syncPlaybackState(updateChapterMetadata = true)
+            updateMediaButtonPreferencesForActiveBook()
+            ensurePodcastChaptersForTrack(book, targetIndex)
+        } else if (book.isPodcastNowPlayingQueue) {
+            val removedBeforeCurrent = matchingIndices.count { it < currentIdx }
+            val adjustedCurrentIdx = (currentIdx - removedBeforeCurrent).coerceAtLeast(0)
+            removeTracksFromQueue(matchingIndices, adjustedCurrentIdx)
+            syncPlaybackState(updateChapterMetadata = true)
+            updateMediaButtonPreferencesForActiveBook()
+        } else {
+            // Single-show podcast: keep ExoPlayer indices aligned with DB trackIndex,
+            // just mark archived tracks so auto-advance will stop instead of playing them.
+            activeTracks = activeTracks.map { track ->
+                if (track.id in archivedIds) {
+                    track.copy(isArchived = true, positionMs = 0L, localUri = null)
+                } else {
+                    track
+                }
+            }
+            syncPlaybackState(updateChapterMetadata = false)
+        }
+    }
+
+    private fun removeTracksFromQueue(indicesToRemove: List<Int>, targetCurrentIndex: Int) {
+        val p = player ?: return
+        val validIndices = indicesToRemove
+            .distinct()
+            .filter { it in activeTracks.indices }
+            .sorted()
+        if (validIndices.isEmpty()) return
+        val removeSet = validIndices.toSet()
+
+        activeTracks = activeTracks
+            .filterIndexed { idx, _ -> idx !in removeSet }
+            .mapIndexed { newIdx, track -> track.copy(trackIndex = newIdx) }
+        activeChapters = activeChapters
+            .filterNot { it.trackIndex in removeSet }
+            .map { ch ->
+                val shift = validIndices.count { it < ch.trackIndex }
+                if (shift > 0) ch.copy(trackIndex = ch.trackIndex - shift) else ch
+            }
+        activePodcastTrackIndex = if (activeTracks.isEmpty()) {
+            -1
+        } else {
+            targetCurrentIndex.coerceIn(0, activeTracks.lastIndex)
+        }
+        lastChapterIndex = -1
+
+        suppressTransitionCallbacks = true
+        try {
+            for (idx in validIndices.asReversed()) {
+                if (idx in 0 until p.mediaItemCount) {
+                    p.removeMediaItem(idx)
+                }
+            }
+        } finally {
+            suppressTransitionCallbacks = false
+        }
+    }
+
+    private fun clearActivePlaybackState(
+        persistFirst: Boolean,
+        clearedByPodcastFinish: Boolean = false
+    ) {
         if (persistFirst) {
             persistPosition(finished = false)
         }
@@ -774,7 +875,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         currentHasVideoTrack = false
         currentVideoAspectRatio = 16f / 9f
         updateMediaButtonPreferencesForActiveBook()
-        PlaybackStateHolder.set(PlaybackState())
+        PlaybackStateHolder.set(PlaybackState(clearedByPodcastFinish = clearedByPodcastFinish))
     }
 
     private fun persistPosition(finished: Boolean) {
@@ -784,8 +885,20 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         val posMs = p.currentPosition.coerceAtLeast(0L)
         val fallbackDur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: book.totalDurationMs
         val tracksSnapshot = activeTracks
+        val currentTrack = tracksSnapshot.getOrNull(trackIdx)
+        if (book.isPodcastItem && currentTrack != null && currentTrack.id in archivedPodcastTrackIds) {
+            return
+        }
         lastSavedAtMs = System.currentTimeMillis()
         serviceScope.launch(Dispatchers.IO) {
+            if (book.isPodcastItem && currentTrack != null) {
+                if (!finished) {
+                    val saved = podcastRepository.saveEpisodePosition(currentTrack.id, posMs)
+                    if (!saved) return@launch
+                } else if (podcastRepository.isEpisodeArchived(currentTrack.id)) {
+                    return@launch
+                }
+            }
             if (!book.isPodcastNowPlayingQueue) {
                 playbackRepository.savePosition(
                     bookId = book.id,
@@ -795,12 +908,6 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                     fallbackDurationMs = fallbackDur,
                     finished = finished
                 )
-            }
-            if (book.isPodcastItem && !finished) {
-                val track = tracksSnapshot.getOrNull(trackIdx)
-                if (track != null) {
-                    podcastRepository.saveEpisodePosition(track.id, posMs)
-                }
             }
         }
     }
@@ -812,9 +919,17 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         val posMs = p.currentPosition.coerceAtLeast(0L)
         val fallbackDur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: book.totalDurationMs
         val tracksSnapshot = activeTracks
+        val currentTrack = tracksSnapshot.getOrNull(trackIdx)
+        if (book.isPodcastItem && currentTrack != null && currentTrack.id in archivedPodcastTrackIds) {
+            return
+        }
         lastSavedAtMs = System.currentTimeMillis()
         runBlocking(Dispatchers.IO) {
             withTimeoutOrNull(1_500L) {
+                if (book.isPodcastItem && currentTrack != null) {
+                    val saved = podcastRepository.saveEpisodePosition(currentTrack.id, posMs)
+                    if (!saved) return@withTimeoutOrNull
+                }
                 if (!book.isPodcastNowPlayingQueue) {
                     playbackRepository.savePosition(
                         bookId = book.id,
@@ -824,10 +939,6 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                         fallbackDurationMs = fallbackDur,
                         finished = false
                     )
-                } else {
-                    tracksSnapshot.getOrNull(trackIdx)?.let { track ->
-                        podcastRepository.saveEpisodePosition(track.id, posMs)
-                    }
                 }
             }
         }
@@ -854,6 +965,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         lastChapterIndex = -1
         podcastChapterResolveJob?.cancel()
         handledFinishedPodcastTrackIds.clear()
+        archivedPodcastTrackIds.clear()
         if (details.book.isPodcastNowPlayingQueue) {
             val uniqueBookIds = details.tracks.map { it.bookId }.distinct()
             val booksMap = mutableMapOf<String, Book>()
@@ -911,7 +1023,9 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         val fallbackDur = details.book.totalDurationMs.takeIf { it > 0L }
             ?: details.tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
         lastSavedAtMs = System.currentTimeMillis()
-        if (!details.book.isPodcastNowPlayingQueue) {
+        val startTrackArchived = details.book.isPodcastItem &&
+            details.tracks.getOrNull(startTrack)?.isArchived == true
+        if (!details.book.isPodcastNowPlayingQueue && !startTrackArchived) {
             serviceScope.launch(Dispatchers.IO) {
                 playbackRepository.savePosition(
                     bookId = details.book.id,

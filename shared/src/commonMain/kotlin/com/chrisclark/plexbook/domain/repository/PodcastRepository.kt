@@ -438,11 +438,17 @@ class PodcastRepository(
     /**
      * Saves the resume position for an episode. Archived episodes are never tracked, so a
      * late position save from the player can't resurrect progress for a deleted episode.
+     * Returns `true` if the position was saved, or `false` if the episode is archived or missing.
      */
-    suspend fun saveEpisodePosition(trackId: String, positionMs: Long) {
-        val track = trackDao.getTrackById(trackId) ?: return
-        if (track.isArchived) return
+    suspend fun saveEpisodePosition(trackId: String, positionMs: Long): Boolean {
+        val track = trackDao.getTrackById(trackId) ?: return false
+        if (track.isArchived) return false
         trackDao.updateEpisodePosition(trackId, positionMs.coerceAtLeast(0L))
+        return true
+    }
+
+    suspend fun isEpisodeArchived(trackId: String): Boolean {
+        return trackDao.getTrackById(trackId)?.isArchived == true
     }
 
     /**

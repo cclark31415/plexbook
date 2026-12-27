@@ -141,8 +141,10 @@ class PlayerViewModel(
                 if (previousBook?.isPodcastItem == true && currentBook == null && !_isLoadingBook.value) {
                     if (suppressNextPodcastFinishNotice) {
                         suppressNextPodcastFinishNotice = false
-                    } else {
+                    } else if (state.clearedByPodcastFinish) {
                         _messages.tryEmit("Episode finished — archived and removed.")
+                        _navigateToLibrary.tryEmit(Unit)
+                    } else {
                         _navigateToLibrary.tryEmit(Unit)
                     }
                 }

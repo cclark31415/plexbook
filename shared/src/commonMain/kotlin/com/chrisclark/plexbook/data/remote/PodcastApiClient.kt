@@ -62,7 +62,7 @@ class PodcastApiClient(
                 socketTimeoutMillis = 25_000
             }
             header(HttpHeaders.Accept, "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
-            header(HttpHeaders.UserAgent, "PlexBook/2.4.0")
+            header(HttpHeaders.UserAgent, "PlexBook/2.4.1")
             if (authHeader != null) {
                 header(HttpHeaders.Authorization, authHeader)
             }
@@ -105,7 +105,7 @@ class PodcastApiClient(
                         socketTimeoutMillis = 15_000
                     }
                     header(HttpHeaders.Accept, "application/json+chapters, application/json, */*")
-                    header(HttpHeaders.UserAgent, "PlexBook/2.4.0")
+                    header(HttpHeaders.UserAgent, "PlexBook/2.4.1")
                     if (includeAuth && authHeader != null) {
                         header(HttpHeaders.Authorization, authHeader)
                     }
@@ -158,7 +158,7 @@ class PodcastApiClient(
                         socketTimeoutMillis = 15_000
                     }
                     header(HttpHeaders.Range, "bytes=$startByte-$endByte")
-                    header(HttpHeaders.UserAgent, "PlexBook/2.4.0")
+                    header(HttpHeaders.UserAgent, "PlexBook/2.4.1")
                     if (includeAuth && authHeader != null) {
                         header(HttpHeaders.Authorization, authHeader)
                     }

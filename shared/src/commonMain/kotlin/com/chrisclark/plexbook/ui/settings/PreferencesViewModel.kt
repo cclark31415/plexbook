@@ -123,7 +123,7 @@ class PreferencesViewModel(
         browserLauncher.openUrl(url)
     }
 
-    fun checkForUpdates(currentVersion: String = "2.4.0") {
+    fun checkForUpdates(currentVersion: String = "2.4.1") {
         if (!networkMonitor.isOnline.value) {
             _updateStatusMessage.value = "Offline — update check skipped"
             return

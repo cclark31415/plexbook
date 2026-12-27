@@ -364,7 +364,8 @@ data class PlaybackState(
     val playbackSpeed: Float = 1.0f,
     val error: String? = null,
     val hasVideoTrack: Boolean = false,
-    val videoAspectRatio: Float = 16f / 9f
+    val videoAspectRatio: Float = 16f / 9f,
+    val clearedByPodcastFinish: Boolean = false
 ) {
     val currentTrack: Track?
         get() = tracks.getOrNull(currentTrackIndex)

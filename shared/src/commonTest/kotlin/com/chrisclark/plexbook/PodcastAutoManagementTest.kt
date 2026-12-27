@@ -370,8 +370,10 @@ class PodcastAutoManagementTest {
         assertEquals(120_000L, trackDao.getTrackById("pod:ep:1")!!.positionMs)
 
         // Late position writes from the player are ignored for archived episodes.
-        repo.saveEpisodePosition("pod:ep:0", 900_000L)
+        assertFalse(repo.saveEpisodePosition("pod:ep:0", 900_000L))
         assertEquals(0L, trackDao.getTrackById("pod:ep:0")!!.positionMs)
+        assertTrue(repo.isEpisodeArchived("pod:ep:0"))
+        assertFalse(repo.isEpisodeArchived("pod:ep:1"))
     }
 
     @Test
