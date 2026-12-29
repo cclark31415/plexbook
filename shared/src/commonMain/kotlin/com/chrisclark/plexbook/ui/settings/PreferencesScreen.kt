@@ -589,7 +589,7 @@ fun PreferencesScreen(
                 // About PlexBook & Features (matching `#prefsModal` About & Features)
                 PrefsSectionCard(title = "ABOUT PLEXBOOK") {
                     Text(
-                        text = "PlexBook v2.4.2 — Audiobook, Music & Podcast Player",
+                        text = "PlexBook v2.5.0 — Audiobook, Music & Podcast Player",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
