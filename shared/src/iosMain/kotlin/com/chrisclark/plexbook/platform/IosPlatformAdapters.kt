@@ -3,6 +3,7 @@ package com.chrisclark.plexbook.platform
 import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.DownloadProgress
+import com.chrisclark.plexbook.domain.model.LocalImportType
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
 import com.chrisclark.plexbook.domain.model.Track
@@ -30,8 +31,8 @@ class IosLocalFileByteReader : LocalFileByteReader {
 }
 
 class IosLocalFileImporter : LocalFileImporter {
-    override suspend fun importFiles(uris: List<String>): Int = 0
-    override suspend fun importFolder(treeUri: String): Book? = null
+    override suspend fun importFiles(uris: List<String>, importType: LocalImportType): Int = 0
+    override suspend fun importFolder(treeUri: String, importType: LocalImportType): Book? = null
 }
 
 class IosDownloadController : DownloadController {

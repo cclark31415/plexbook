@@ -27,6 +27,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import com.chrisclark.plexbook.domain.model.LocalImportType
 import com.chrisclark.plexbook.domain.util.DownloadCoordinator
 import com.chrisclark.plexbook.platform.AudioPlayerController
 import com.chrisclark.plexbook.ui.PlexBookApp
@@ -49,12 +50,16 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val libraryViewModel: LibraryViewModel = koinViewModel()
+            var pendingLocalImportType by remember { mutableStateOf(LocalImportType.AUDIOBOOK) }
 
             val filePickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenMultipleDocuments()
             ) { uris ->
                 if (uris.isNotEmpty()) {
-                    libraryViewModel.importLocalFiles(uris.map { it.toString() })
+                    libraryViewModel.importLocalFiles(
+                        uris = uris.map { it.toString() },
+                        importType = pendingLocalImportType
+                    )
                 }
             }
 
@@ -62,7 +67,10 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.OpenDocumentTree()
             ) { treeUri ->
                 if (treeUri != null) {
-                    libraryViewModel.importLocalFolder(treeUri.toString())
+                    libraryViewModel.importLocalFolder(
+                        treeUri = treeUri.toString(),
+                        importType = pendingLocalImportType
+                    )
                 }
             }
 
@@ -99,8 +107,14 @@ class MainActivity : ComponentActivity() {
             FoldableLayoutHost { layoutInfo ->
                 PlexBookApp(
                     layoutInfo = layoutInfo,
-                    onPickLocalFiles = { filePickerLauncher.launch(arrayOf("audio/*")) },
-                    onPickLocalFolder = { folderPickerLauncher.launch(null) },
+                    onPickLocalFiles = { importType ->
+                        pendingLocalImportType = importType
+                        filePickerLauncher.launch(arrayOf("audio/*"))
+                    },
+                    onPickLocalFolder = { importType ->
+                        pendingLocalImportType = importType
+                        folderPickerLauncher.launch(null)
+                    },
                     onPickOpmlFile = {
                         opmlPickerLauncher.launch(
                             arrayOf(

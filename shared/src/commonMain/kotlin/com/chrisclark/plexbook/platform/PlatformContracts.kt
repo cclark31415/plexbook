@@ -3,6 +3,7 @@ package com.chrisclark.plexbook.platform
 import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.DownloadProgress
+import com.chrisclark.plexbook.domain.model.LocalImportType
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.SpectrumSnapshot
 import com.chrisclark.plexbook.domain.model.Track
@@ -58,16 +59,22 @@ interface ExternalBrowserLauncher {
 
 interface LocalFileImporter {
     /**
-     * Imports selected audio file URIs (each becomes an audiobook or track).
-     * Returns the number of imported books.
+     * Imports selected audio file URIs (each becomes an audiobook or music item).
+     * Returns the number of imported items.
      */
-    suspend fun importFiles(uris: List<String>): Int
+    suspend fun importFiles(
+        uris: List<String>,
+        importType: LocalImportType = LocalImportType.AUDIOBOOK
+    ): Int
 
     /**
-     * Imports a selected folder tree URI as a single audiobook.
+     * Imports a selected folder tree URI as a single audiobook or music album.
      * Returns the imported Book if successful.
      */
-    suspend fun importFolder(treeUri: String): Book?
+    suspend fun importFolder(
+        treeUri: String,
+        importType: LocalImportType = LocalImportType.AUDIOBOOK
+    ): Book?
 }
 
 interface LocalFileByteReader {

@@ -12,6 +12,7 @@ import com.chrisclark.plexbook.domain.model.BookWithProgress
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.HomeCollectionTile
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.LocalImportType
 import com.chrisclark.plexbook.domain.model.MusicViewMode
 import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
 import com.chrisclark.plexbook.domain.model.PlexLibrarySection
@@ -1218,15 +1219,23 @@ class LibraryViewModel(
         _plexAuth.value = PlexAuthDialogState()
     }
 
-    fun importLocalFiles(uris: List<String>) {
+    fun importLocalFiles(
+        uris: List<String>,
+        importType: LocalImportType = LocalImportType.AUDIOBOOK
+    ) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            runCatching { localFileImporter.importFiles(uris) }
+            runCatching { localFileImporter.importFiles(uris, importType) }
                 .onSuccess { count ->
-                    _messages.tryEmit(
-                        if (count == 1) "Imported 1 local audiobook"
-                        else "Imported $count local audiobooks"
-                    )
+                    val msg = when (importType) {
+                        LocalImportType.MUSIC ->
+                            if (count == 1) "Imported 1 local music track"
+                            else "Imported $count local music tracks"
+                        LocalImportType.AUDIOBOOK ->
+                            if (count == 1) "Imported 1 local audiobook"
+                            else "Imported $count local audiobooks"
+                    }
+                    _messages.tryEmit(msg)
                 }
                 .onFailure { err ->
                     _messages.tryEmit("Import failed: ${err.message ?: "Unknown error"}")
@@ -1234,13 +1243,21 @@ class LibraryViewModel(
         }
     }
 
-    fun importLocalFolder(treeUri: String?) {
+    fun importLocalFolder(
+        treeUri: String?,
+        importType: LocalImportType = LocalImportType.AUDIOBOOK
+    ) {
         if (treeUri.isNullOrBlank()) return
         viewModelScope.launch {
-            runCatching { localFileImporter.importFolder(treeUri) }
+            runCatching { localFileImporter.importFolder(treeUri, importType) }
                 .onSuccess { book ->
                     if (book != null) {
-                        _messages.tryEmit("Imported \"${book.title}\"")
+                        val label = if (importType == LocalImportType.MUSIC) {
+                            "Imported album \"${book.title}\""
+                        } else {
+                            "Imported \"${book.title}\""
+                        }
+                        _messages.tryEmit(label)
                     } else {
                         _messages.tryEmit("No supported audio files found in folder")
                     }

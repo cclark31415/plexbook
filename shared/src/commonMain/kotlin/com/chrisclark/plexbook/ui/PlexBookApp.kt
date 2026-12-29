@@ -22,6 +22,7 @@ import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
 import coil3.request.crossfade
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.LocalImportType
 import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
 import com.chrisclark.plexbook.domain.model.PlayerVisualMode
 import com.chrisclark.plexbook.domain.model.SavedAppRoute
@@ -45,8 +46,8 @@ typealias PlexBookRoute = SavedAppRoute
 @Composable
 fun PlexBookApp(
     layoutInfo: AdaptiveLayoutInfo = AdaptiveLayoutInfo(),
-    onPickLocalFiles: () -> Unit = {},
-    onPickLocalFolder: () -> Unit = {},
+    onPickLocalFiles: (LocalImportType) -> Unit = {},
+    onPickLocalFolder: (LocalImportType) -> Unit = {},
     onPickOpmlFile: () -> Unit = {},
     onThemeChanged: (isDark: Boolean) -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {},

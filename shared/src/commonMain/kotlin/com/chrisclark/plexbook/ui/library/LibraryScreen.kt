@@ -101,6 +101,7 @@ import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.DownloadProgress
 import com.chrisclark.plexbook.domain.model.DownloadStatus
 import com.chrisclark.plexbook.domain.model.LibraryContentFilter
+import com.chrisclark.plexbook.domain.model.LocalImportType
 import com.chrisclark.plexbook.domain.model.MusicViewMode
 import com.chrisclark.plexbook.domain.model.PlaybackState
 import com.chrisclark.plexbook.domain.model.PlexServer
@@ -129,8 +130,8 @@ fun LibraryScreen(
     onMiniPlayerTogglePlayPause: () -> Unit,
     onConnectPlex: () -> Unit,
     onOpenSettings: () -> Unit,
-    onPickLocalFiles: () -> Unit,
-    onPickLocalFolder: () -> Unit,
+    onPickLocalFiles: (LocalImportType) -> Unit,
+    onPickLocalFolder: (LocalImportType) -> Unit,
     onSelectPlexServer: (PlexServer) -> Unit,
     onTogglePlexLibrary: (String) -> Unit,
     onConfirmPlexLibraries: () -> Unit,
@@ -243,7 +244,7 @@ fun LibraryScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = "Add local audiobooks",
+                                contentDescription = "Add local folder or files",
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
@@ -867,23 +868,99 @@ fun LibraryScreen(
         }
     }
 
-    // Add Local Audiobook Dialog
+    // Add Local Media (Audiobook or Music Album) Dialog
     if (showAddLocalDialog) {
+        var selectedImportType by remember(uiState.contentFilter) {
+            mutableStateOf(
+                if (uiState.contentFilter == LibraryContentFilter.MUSIC) {
+                    LocalImportType.MUSIC
+                } else {
+                    LocalImportType.AUDIOBOOK
+                }
+            )
+        }
         AlertDialog(
             onDismissRequest = { showAddLocalDialog = false },
             containerColor = extendedColors.panel,
             title = {
                 Text(
-                    text = "Add Local Audiobooks",
+                    text = "Add Local Folder or Files",
                     fontWeight = FontWeight.Bold,
                     color = extendedColors.accent
                 )
             },
             text = {
-                Text(
-                    "Select individual audio files or an entire folder. Each folder is imported as a single audiobook and persists across restarts.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = if (selectedImportType == LocalImportType.MUSIC) {
+                            "Select a folder on your device to import as a music album, or pick individual audio files. Albums and artists will appear under Music."
+                        } else {
+                            "Select a folder on your device to import as a single audiobook, or pick individual audio files. Imports persist across restarts."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Import as",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val isBookSelected = selectedImportType == LocalImportType.AUDIOBOOK
+                            val isMusicSelected = selectedImportType == LocalImportType.MUSIC
+                            Surface(
+                                onClick = { selectedImportType = LocalImportType.AUDIOBOOK },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isBookSelected) extendedColors.accent else extendedColors.panel,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isBookSelected) extendedColors.accent else extendedColors.border
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "Audiobook",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isBookSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isBookSelected) WarmLightText else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { selectedImportType = LocalImportType.MUSIC },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isMusicSelected) extendedColors.accent else extendedColors.panel,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isMusicSelected) extendedColors.accent else extendedColors.border
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "Music Album",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isMusicSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isMusicSelected) WarmLightText else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Column(
@@ -892,8 +969,9 @@ fun LibraryScreen(
                 ) {
                     Button(
                         onClick = {
+                            val chosenType = selectedImportType
                             showAddLocalDialog = false
-                            onPickLocalFolder()
+                            onPickLocalFolder(chosenType)
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
@@ -904,12 +982,20 @@ fun LibraryScreen(
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Select Folder (1 Book)", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (selectedImportType == LocalImportType.MUSIC) {
+                                "Select Folder (1 Album)"
+                            } else {
+                                "Select Folder (1 Audiobook)"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     OutlinedButton(
                         onClick = {
+                            val chosenType = selectedImportType
                             showAddLocalDialog = false
-                            onPickLocalFiles()
+                            onPickLocalFiles(chosenType)
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
@@ -1709,12 +1795,28 @@ private fun LibraryEmptyState(
                 }
             }
         } else if (hasSearchOrFilter) {
-            OutlinedButton(
-                onClick = onClearFilters,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, extendedColors.border)
-            ) {
-                Text("Clear Filters", color = MaterialTheme.colorScheme.onSurface)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (isAlbumsEmpty || isArtistsEmpty || contentFilter == LibraryContentFilter.AUDIOBOOKS) {
+                    Button(
+                        onClick = onAddLocal,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = extendedColors.accent,
+                            contentColor = WarmLightText
+                        )
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add Folder", fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onClearFilters,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, extendedColors.border)
+                ) {
+                    Text("Clear Filters", color = MaterialTheme.colorScheme.onSurface)
+                }
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

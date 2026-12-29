@@ -31,9 +31,15 @@ enum class SavedAppRoute {
     PREFERENCES
 }
 
+enum class LocalImportType {
+    AUDIOBOOK,
+    MUSIC
+}
+
 const val PLEX_PLAYLIST_SECTION_KEY = "__plex_playlists__"
 const val PLAYLIST_ALBUM_ID_PREFIX = "plex-playlist-album-"
 const val PLAYLIST_ALBUM_SECTION_KEY = "__plex_playlist_albums__"
+const val LOCAL_MUSIC_SECTION_KEY = "__local_music__"
 const val PODCAST_NOW_PLAYING_BOOK_ID = "podcast-now-playing"
 
 fun isAudiobookSectionTitle(title: String): Boolean {
@@ -103,13 +109,13 @@ data class Book(
         get() = id.startsWith(PLAYLIST_ALBUM_ID_PREFIX)
 
     val isMusicLibraryItem: Boolean
-        get() = source == BookSource.PLEX &&
+        get() = (source == BookSource.PLEX || source == BookSource.LOCAL) &&
             !isPlaylistItem &&
             !librarySectionTitle.isNullOrBlank() &&
             !isAudiobookSectionTitle(librarySectionTitle)
 
     val isAudiobookLibraryItem: Boolean
-        get() = source == BookSource.LOCAL ||
+        get() = (source == BookSource.LOCAL && !isMusicLibraryItem) ||
             (source == BookSource.PLEX &&
                 !isPlaylistItem &&
                 (librarySectionTitle.isNullOrBlank() || isAudiobookSectionTitle(librarySectionTitle)))

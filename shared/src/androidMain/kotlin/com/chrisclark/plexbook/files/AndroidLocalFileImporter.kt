@@ -16,6 +16,8 @@ import com.chrisclark.plexbook.data.local.toDomain
 import com.chrisclark.plexbook.data.parser.Mp4ChapterParser
 import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.BookSource
+import com.chrisclark.plexbook.domain.model.LOCAL_MUSIC_SECTION_KEY
+import com.chrisclark.plexbook.domain.model.LocalImportType
 import com.chrisclark.plexbook.domain.util.SortKey
 import com.chrisclark.plexbook.platform.LocalFileByteReader
 import com.chrisclark.plexbook.platform.LocalFileImporter
@@ -119,14 +121,24 @@ class AndroidLocalFileImporter(
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "m4b", "m4a", "mp4", "ogg", "opus", "flac", "wav", "aac", "wma"
         )
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
+        private val PREFERRED_COVER_NAMES = listOf("cover", "folder", "front", "album", "artwork")
     }
 
-    override suspend fun importFiles(uris: List<String>): Int = withContext(Dispatchers.IO) {
+    override suspend fun importFiles(
+        uris: List<String>,
+        importType: LocalImportType
+    ): Int = withContext(Dispatchers.IO) {
+        val isMusic = importType == LocalImportType.MUSIC
+        val sectionKey = if (isMusic) LOCAL_MUSIC_SECTION_KEY else null
+        val sectionTitle = if (isMusic) "Music" else null
+        val fallbackAuthor = if (isMusic) "Unknown Artist" else "Local Audiobook"
+
         var importedCount = 0
         for (uriString in uris) {
             val uri = Uri.parse(uriString)
             persistUriPermission(uri)
-            val fileName = queryDisplayName(uri) ?: uri.lastPathSegment ?: "Audiobook"
+            val fileName = queryDisplayName(uri) ?: uri.lastPathSegment ?: if (isMusic) "Local Music" else "Audiobook"
             val ext = fileName.substringAfterLast('.', "").lowercase()
             val metadata = extractAudioMetadata(uri)
 
@@ -134,7 +146,7 @@ class AndroidLocalFileImporter(
             val title = metadata.album?.takeIf { it.isNotBlank() }
                 ?: metadata.title?.takeIf { it.isNotBlank() }
                 ?: fileName.substringBeforeLast('.')
-            val author = metadata.artist?.takeIf { it.isNotBlank() } ?: "Local Audiobook"
+            val author = metadata.artist?.takeIf { it.isNotBlank() } ?: fallbackAuthor
             val coverPath = metadata.embeddedArt?.let { saveCoverArt(bookId, it) }
 
             val bookEntity = BookEntity(
@@ -146,61 +158,104 @@ class AndroidLocalFileImporter(
                 thumbUrl = null,
                 cachedThumbPath = coverPath,
                 ratingKey = null,
+                librarySectionKey = sectionKey,
+                librarySectionTitle = sectionTitle,
                 totalDurationMs = metadata.durationMs,
                 isDownloaded = true,
                 downloadFolderPath = null,
                 addedAt = System.currentTimeMillis()
             )
+            val trackTitle = metadata.title?.takeIf { it.isNotBlank() } ?: title
             val trackEntity = TrackEntity(
                 id = "$bookId-track-0",
                 bookId = bookId,
                 trackIndex = 0,
-                title = metadata.title?.takeIf { it.isNotBlank() } ?: title,
+                title = trackTitle,
                 durationMs = metadata.durationMs,
                 streamUrl = null,
                 localUri = uriString,
-                container = ext.ifBlank { null }
+                container = ext.ifBlank { null },
+                albumTitle = if (isMusic) title else null,
+                artistName = if (isMusic) author else null
             )
 
             bookDao.upsertBook(bookEntity)
             trackDao.upsertTracks(listOf(trackEntity))
 
-            if (ext in setOf("m4b", "m4a", "mp4", "mov")) {
+            if (!isMusic && ext in setOf("m4b", "m4a", "mp4", "mov")) {
                 extractAndSaveMp4Chapters(bookId, 0, uriString)
+            } else if (isMusic) {
+                chapterDao.upsertChapters(
+                    listOf(
+                        ChapterEntity(
+                            id = "$bookId-trch-0",
+                            bookId = bookId,
+                            trackIndex = 0,
+                            chapterIndex = 0,
+                            title = trackTitle,
+                            startOffsetMs = 0L,
+                            endOffsetMs = metadata.durationMs.takeIf { it > 0L }
+                        )
+                    )
+                )
             }
             importedCount++
         }
         importedCount
     }
 
-    override suspend fun importFolder(treeUri: String): Book? = withContext(Dispatchers.IO) {
+    override suspend fun importFolder(
+        treeUri: String,
+        importType: LocalImportType
+    ): Book? = withContext(Dispatchers.IO) {
         val uri = Uri.parse(treeUri)
         persistUriPermission(uri)
         val rootDoc = DocumentFile.fromTreeUri(context, uri) ?: return@withContext null
 
-        val audioFiles = collectAudioFiles(rootDoc)
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() })
-        if (audioFiles.isEmpty()) return@withContext null
+        val rawAudioFiles = collectAudioFiles(rootDoc)
+        if (rawAudioFiles.isEmpty()) return@withContext null
+
+        val isMusic = importType == LocalImportType.MUSIC
+        val sectionKey = if (isMusic) LOCAL_MUSIC_SECTION_KEY else null
+        val sectionTitle = if (isMusic) "Music" else null
+        val fallbackAuthor = if (isMusic) "Unknown Artist" else "Local Audiobook"
+
+        val filesWithMeta = rawAudioFiles.map { doc ->
+            doc to extractAudioMetadata(doc.uri)
+        }
+        val useTrackNumbers = filesWithMeta.count { it.second.trackNumber != null } >= (filesWithMeta.size + 1) / 2
+        val sortedFilesWithMeta = filesWithMeta.sortedWith { (docA, metaA), (docB, metaB) ->
+            if (useTrackNumbers) {
+                val discCmp = (metaA.discNumber ?: Int.MAX_VALUE).compareTo(metaB.discNumber ?: Int.MAX_VALUE)
+                if (discCmp != 0) return@sortedWith discCmp
+                val trackCmp = (metaA.trackNumber ?: Int.MAX_VALUE).compareTo(metaB.trackNumber ?: Int.MAX_VALUE)
+                if (trackCmp != 0) return@sortedWith trackCmp
+            }
+            compareNaturalIgnoreCase(docA.name.orEmpty(), docB.name.orEmpty())
+        }
 
         val bookId = "local-${UUID.randomUUID()}"
-        val folderName = rootDoc.name?.takeIf { it.isNotBlank() } ?: "Local Audiobook"
+        val folderName = rootDoc.name?.takeIf { it.isNotBlank() }
+            ?: if (isMusic) "Local Album" else "Local Audiobook"
+        val firstAlbumTag = sortedFilesWithMeta
+            .firstNotNullOfOrNull { it.second.album?.trim()?.takeIf { a -> a.isNotBlank() } }
+        val bookTitle = if (isMusic && firstAlbumTag != null) firstAlbumTag else folderName
+        val bookAuthor = sortedFilesWithMeta
+            .firstNotNullOfOrNull { it.second.artist?.trim()?.takeIf { a -> a.isNotBlank() } }
+            ?: fallbackAuthor
+        val embeddedArt = sortedFilesWithMeta.firstNotNullOfOrNull { it.second.embeddedArt }
+        val coverPath = embeddedArt?.let { saveCoverArt(bookId, it) }
+            ?: findFolderCoverBytes(rootDoc)?.let { saveCoverArt(bookId, it) }
 
-        var bookAuthor = "Local Audiobook"
-        var coverPath: String? = null
         var totalDuration = 0L
         val trackEntities = mutableListOf<TrackEntity>()
         val chapterEntities = mutableListOf<ChapterEntity>()
 
-        audioFiles.forEachIndexed { index, doc ->
+        sortedFilesWithMeta.forEachIndexed { index, (doc, meta) ->
             val fileUri = doc.uri.toString()
             val fileName = doc.name ?: "Track ${index + 1}"
             val ext = fileName.substringAfterLast('.', "").lowercase()
-            val meta = extractAudioMetadata(doc.uri)
 
-            if (index == 0) {
-                if (!meta.artist.isNullOrBlank()) bookAuthor = meta.artist
-                if (meta.embeddedArt != null) coverPath = saveCoverArt(bookId, meta.embeddedArt)
-            }
             totalDuration += meta.durationMs
 
             val trackTitle = meta.title?.takeIf { it.isNotBlank() }
@@ -214,11 +269,13 @@ class AndroidLocalFileImporter(
                     durationMs = meta.durationMs,
                     streamUrl = null,
                     localUri = fileUri,
-                    container = ext.ifBlank { null }
+                    container = ext.ifBlank { null },
+                    albumTitle = if (isMusic) bookTitle else null,
+                    artistName = if (isMusic) (meta.artist?.takeIf { it.isNotBlank() } ?: bookAuthor) else null
                 )
             )
 
-            if (audioFiles.size == 1 && ext in setOf("m4b", "m4a", "mp4", "mov")) {
+            if (!isMusic && sortedFilesWithMeta.size == 1 && ext in setOf("m4b", "m4a", "mp4", "mov")) {
                 val parsed = parseChaptersForLocalUri(fileUri)
                 parsed.forEachIndexed { cIdx, ch ->
                     chapterEntities.add(
@@ -236,7 +293,7 @@ class AndroidLocalFileImporter(
             }
         }
 
-        if (chapterEntities.isEmpty() && trackEntities.size > 1) {
+        if (chapterEntities.isEmpty() && (isMusic || trackEntities.size > 1)) {
             trackEntities.forEachIndexed { idx, t ->
                 chapterEntities.add(
                     ChapterEntity(
@@ -255,12 +312,14 @@ class AndroidLocalFileImporter(
         val bookEntity = BookEntity(
             id = bookId,
             source = BookSource.LOCAL.name,
-            title = folderName,
-            sortTitle = SortKey.compute(folderName),
+            title = bookTitle,
+            sortTitle = SortKey.compute(bookTitle),
             author = bookAuthor,
             thumbUrl = null,
             cachedThumbPath = coverPath,
             ratingKey = null,
+            librarySectionKey = sectionKey,
+            librarySectionTitle = sectionTitle,
             totalDurationMs = totalDuration,
             isDownloaded = true,
             downloadFolderPath = treeUri,
@@ -274,6 +333,51 @@ class AndroidLocalFileImporter(
         }
 
         bookEntity.toDomain()
+    }
+
+    private fun findFolderCoverBytes(rootDoc: DocumentFile): ByteArray? {
+        val imageFiles = rootDoc.listFiles().filter { doc ->
+            if (!doc.isFile) return@filter false
+            val ext = doc.name.orEmpty().substringAfterLast('.', "").lowercase()
+            val mime = doc.type.orEmpty()
+            ext in IMAGE_EXTENSIONS || mime.startsWith("image/")
+        }
+        if (imageFiles.isEmpty()) return null
+        val chosen = imageFiles.firstOrNull { doc ->
+            val baseName = doc.name.orEmpty().substringBeforeLast('.').lowercase()
+            baseName in PREFERRED_COVER_NAMES
+        } ?: imageFiles.first()
+        return runCatching {
+            context.contentResolver.openInputStream(chosen.uri)?.use { it.readBytes() }
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun compareNaturalIgnoreCase(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            val ca = a[i]
+            val cb = b[j]
+            if (ca.isDigit() && cb.isDigit()) {
+                var numEndA = i
+                while (numEndA < a.length && a[numEndA].isDigit()) numEndA++
+                var numEndB = j
+                while (numEndB < b.length && b[numEndB].isDigit()) numEndB++
+                val numA = a.substring(i, numEndA).trimStart('0')
+                val numB = b.substring(j, numEndB).trimStart('0')
+                if (numA.length != numB.length) return numA.length.compareTo(numB.length)
+                val cmp = numA.compareTo(numB)
+                if (cmp != 0) return cmp
+                i = numEndA
+                j = numEndB
+            } else {
+                val cmp = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+                if (cmp != 0) return cmp
+                i++
+                j++
+            }
+        }
+        return a.length.compareTo(b.length)
     }
 
     private fun collectAudioFiles(dir: DocumentFile): List<DocumentFile> {
@@ -346,8 +450,15 @@ class AndroidLocalFileImporter(
         val album: String? = null,
         val artist: String? = null,
         val durationMs: Long = 0L,
-        val embeddedArt: ByteArray? = null
+        val embeddedArt: ByteArray? = null,
+        val trackNumber: Int? = null,
+        val discNumber: Int? = null
     )
+
+    private fun parseLeadingNumber(raw: String?): Int? {
+        if (raw.isNullOrBlank()) return null
+        return raw.trim().substringBefore('/').trim().toIntOrNull()
+    }
 
     private fun extractAudioMetadata(uri: Uri): ExtractedMeta {
         val retriever = MediaMetadataRetriever()
@@ -362,13 +473,21 @@ class AndroidLocalFileImporter(
                 ?.toLongOrNull()
                 ?.coerceAtLeast(0L)
                 ?: 0L
+            val trackNumber = parseLeadingNumber(
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+            )
+            val discNumber = parseLeadingNumber(
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
+            )
             val art = retriever.embeddedPicture
             ExtractedMeta(
                 title = title,
                 album = album,
                 artist = artist,
                 durationMs = durationMs,
-                embeddedArt = art
+                embeddedArt = art,
+                trackNumber = trackNumber,
+                discNumber = discNumber
             )
         } catch (_: Throwable) {
             ExtractedMeta()

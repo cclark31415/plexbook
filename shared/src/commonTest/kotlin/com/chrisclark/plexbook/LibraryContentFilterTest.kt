@@ -3,6 +3,7 @@ package com.chrisclark.plexbook
 import com.chrisclark.plexbook.domain.model.Book
 import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.BookWithProgress
+import com.chrisclark.plexbook.domain.model.LOCAL_MUSIC_SECTION_KEY
 import com.chrisclark.plexbook.domain.model.PLEX_PLAYLIST_SECTION_KEY
 import com.chrisclark.plexbook.domain.model.PlaybackPosition
 import com.chrisclark.plexbook.domain.model.PodcastNowPlayingItem
@@ -64,6 +65,16 @@ class LibraryContentFilterTest {
             sortTitle = "martian",
             author = "Andy Weir"
         )
+        val localMusicAlbum = Book(
+            id = "local-music-1",
+            source = BookSource.LOCAL,
+            title = "In Rainbows",
+            sortTitle = "in rainbows",
+            author = "Radiohead",
+            librarySectionKey = LOCAL_MUSIC_SECTION_KEY,
+            librarySectionTitle = "Music",
+            isDownloaded = true
+        )
         val podcastShow = Book(
             id = "podcast-1",
             source = BookSource.PODCAST,
@@ -96,6 +107,14 @@ class LibraryContentFilterTest {
         assertFalse(localBook.isMusicLibraryItem)
         assertFalse(localBook.isPlaylistItem)
         assertFalse(localBook.isPodcastItem)
+
+        assertTrue(localMusicAlbum.isMusicLibraryItem)
+        assertTrue(localMusicAlbum.isMusicOrPlaylist)
+        assertTrue(localMusicAlbum.isLocallyAvailable)
+        assertFalse(localMusicAlbum.isAudiobookLibraryItem)
+        assertFalse(localMusicAlbum.isSpokenWord)
+        assertFalse(localMusicAlbum.isPlaylistItem)
+        assertFalse(localMusicAlbum.isPodcastItem)
 
         assertTrue(podcastShow.isPodcastItem)
         assertTrue(podcastShow.isSpokenWord)
