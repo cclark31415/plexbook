@@ -150,6 +150,12 @@ class PodcastAutoManagementTest {
         override suspend fun getAllDownloadedTracks(): List<TrackEntity> =
             tracks.value.filter { !it.localUri.isNullOrBlank() }
 
+        override fun observeDownloadedPlaylistTracks(): Flow<List<TrackEntity>> =
+            tracks.map { list -> list.filter { it.bookId.startsWith("plex-playlist-") && !it.localUri.isNullOrBlank() } }
+
+        override suspend fun getDownloadedPlaylistTracks(): List<TrackEntity> =
+            tracks.value.filter { it.bookId.startsWith("plex-playlist-") && !it.localUri.isNullOrBlank() }
+
         override suspend fun countTracksUsingLocalUri(localUri: String): Int =
             tracks.value.count { it.localUri == localUri }
     }

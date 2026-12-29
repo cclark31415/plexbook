@@ -162,7 +162,7 @@ fun BookCard(
                 }
 
                 // Quick download / downloaded badge on artwork corner for Plex items
-                if (book.source == BookSource.PLEX) {
+                if (book.source == BookSource.PLEX && !book.isVirtualPlaylistAlbum) {
                     val actionClick: (() -> Unit)? = when {
                         isDownloading -> onCancelDownloadClick
                         book.isDownloaded -> onDeleteDownloadClick
@@ -286,6 +286,8 @@ fun BookCard(
                         "PODCAST" to extendedColors.accentDark
                     book.source == BookSource.PLEX && book.isDownloaded ->
                         "DOWNLOADED" to extendedColors.downloadedText
+                    !book.isDownloaded && item.localTrackCount > 0 ->
+                        (if (item.localTrackCount == 1) "1 LOCAL TRACK" else "${item.localTrackCount} LOCAL TRACKS") to extendedColors.downloadedText
                     book.isPlaylistItem ->
                         "PLAYLIST" to extendedColors.accentDark
                     book.source == BookSource.LOCAL ->

@@ -17,11 +17,13 @@ import com.chrisclark.plexbook.domain.model.BookSource
 import com.chrisclark.plexbook.domain.model.BookWithProgress
 import com.chrisclark.plexbook.domain.model.Chapter
 import com.chrisclark.plexbook.domain.model.PLEX_PLAYLIST_SECTION_KEY
+import com.chrisclark.plexbook.domain.model.PLAYLIST_ALBUM_ID_PREFIX
 import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
 import com.chrisclark.plexbook.domain.model.PlaybackPosition
 import com.chrisclark.plexbook.domain.model.PodcastNowPlayingItem
 import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.model.isAudiobookSectionTitle
+import com.chrisclark.plexbook.domain.util.PlaylistAlbumResolver
 import com.chrisclark.plexbook.domain.util.PlexTrackDeduplication
 import com.chrisclark.plexbook.domain.util.SortKey
 import com.chrisclark.plexbook.platform.LocalFileByteReader
@@ -67,9 +69,17 @@ class LibraryRepository(
             rows.map { it.toDomain() }
         }
 
+    fun observeDownloadedPlaylistTracks(): Flow<List<Track>> =
+        trackDao.observeDownloadedPlaylistTracks().map { rows ->
+            rows.map { it.toDomain() }
+        }
+
     suspend fun getBookById(bookId: String): Book? {
         if (bookId == PODCAST_NOW_PLAYING_BOOK_ID) {
             return loadPodcastNowPlayingDetails()?.book
+        }
+        if (bookId.startsWith(PLAYLIST_ALBUM_ID_PREFIX)) {
+            return loadVirtualPlaylistAlbumDetails(bookId)?.book
         }
         return bookDao.getBookById(bookId)?.toDomain()
     }
@@ -196,6 +206,7 @@ class LibraryRepository(
                 val unique = fetchedBooks.associateBy { it.id }.values.toList()
                 bookDao.upsertBooks(unique)
                 bookDao.deleteStaleNonDownloadedPlexBooks(unique.map { it.id })
+                backfillDownloadedPlaylistMetadata()
                 unique.size
             } else {
                 bookDao.deleteNonDownloadedPlexBooks()
@@ -205,11 +216,36 @@ class LibraryRepository(
     }
 
     /**
+     * Populates source album/artist metadata on tracks of already-downloaded playlists
+     * that were downloaded before album metadata columns existed, preserving all local URIs.
+     */
+    private suspend fun backfillDownloadedPlaylistMetadata() {
+        val downloadedPlaylists = bookDao.getDownloadedBooks()
+            .map { it.toDomain() }
+            .filter { it.isPlaylistItem }
+        for (playlist in downloadedPlaylists) {
+            val tracks = trackDao.getTracksForBook(playlist.id)
+            val missingAlbumMeta = tracks.isEmpty() ||
+                tracks.any { !it.localUri.isNullOrBlank() && it.albumRatingKey.isNullOrBlank() && it.albumTitle.isNullOrBlank() }
+            if (missingAlbumMeta) {
+                runCatching { loadBookDetails(playlist.id, forceRefreshTracks = true) }
+            }
+        }
+    }
+
+    /**
      * Loads full track & chapter details for a book, fetching from Plex or parsing MP4/M4B atoms if needed.
      */
-    suspend fun loadBookDetails(bookId: String, forceRefreshTracks: Boolean = false): LoadedBookDetails? {
+    suspend fun loadBookDetails(
+        bookId: String,
+        forceRefreshTracks: Boolean = false,
+        localOnly: Boolean = false
+    ): LoadedBookDetails? {
         if (bookId == PODCAST_NOW_PLAYING_BOOK_ID) {
             return loadPodcastNowPlayingDetails()
+        }
+        if (bookId.startsWith(PLAYLIST_ALBUM_ID_PREFIX)) {
+            return loadVirtualPlaylistAlbumDetails(bookId)
         }
         val bookEntity = bookDao.getBookById(bookId) ?: return null
         var book = bookEntity.toDomain()
@@ -217,11 +253,11 @@ class LibraryRepository(
         var chapters = chapterDao.getChaptersForBook(bookId).map { it.toDomain() }
         val position = positionDao.getPosition(bookId)?.toDomain()
 
-        val needsPlaylistTrackThumbs = book.isPlaylistItem &&
+        val needsPlaylistTrackMetadata = book.isPlaylistItem &&
             tracks.isNotEmpty() &&
-            tracks.all { it.thumbUrl.isNullOrBlank() }
+            tracks.all { it.thumbUrl.isNullOrBlank() || (it.albumRatingKey.isNullOrBlank() && it.albumTitle.isNullOrBlank()) }
 
-        if (book.source == BookSource.PLEX && (tracks.isEmpty() || forceRefreshTracks || needsPlaylistTrackThumbs) && networkMonitor.isOnline.value) {
+        if (book.source == BookSource.PLEX && (tracks.isEmpty() || forceRefreshTracks || needsPlaylistTrackMetadata) && networkMonitor.isOnline.value) {
             val prefs = preferencesRepository.preferences.first()
             val token = prefs.plexToken
             val serverUrl = prefs.plexServerUrl
@@ -289,6 +325,13 @@ class LibraryRepository(
                             trackDto.thumb?.takeIf { it.isNotBlank() } ?: trackDto.parentThumb,
                             token
                         )
+                        val trackAlbumRatingKey = trackDto.parentRatingKey?.takeIf { it.isNotBlank() }
+                            ?: if (!book.isPlaylistItem) book.ratingKey else null
+                        val trackAlbumTitle = trackDto.parentTitle?.takeIf { it.isNotBlank() }
+                            ?: if (!book.isPlaylistItem && book.isMusicLibraryItem) book.title else null
+                        val trackArtistName = trackDto.grandparentTitle?.takeIf { it.isNotBlank() }
+                            ?: trackDto.originalTitle?.takeIf { it.isNotBlank() }
+                            ?: if (!book.isPlaylistItem && book.isMusicLibraryItem) book.author else null
 
                         newTrackEntities.add(
                             TrackEntity(
@@ -302,7 +345,10 @@ class LibraryRepository(
                                     ?: existingTracksById["${book.id}-track-${trackDto.ratingKey.ifBlank { idx.toString() }}"]?.localUri
                                     ?: canonicalKey?.let { existingTracksByCanonicalKey[it]?.localUri },
                                 container = container,
-                                thumbUrl = trackThumbUrl ?: existingTracksById[trackId]?.thumbUrl
+                                thumbUrl = trackThumbUrl ?: existingTracksById[trackId]?.thumbUrl,
+                                albumRatingKey = trackAlbumRatingKey ?: existingTracksById[trackId]?.albumRatingKey,
+                                albumTitle = trackAlbumTitle ?: existingTracksById[trackId]?.albumTitle,
+                                artistName = trackArtistName ?: existingTracksById[trackId]?.artistName
                             )
                         )
 
@@ -423,6 +469,44 @@ class LibraryRepository(
             }
         }
 
+        // Attach locally downloaded files from playlists onto matching album tracks (in-memory,
+        // without altering direct album download state or file reference counts).
+        var matchedPlaylistAlbumTracks: List<Track> = emptyList()
+        if (book.isMusicLibraryItem) {
+            val downloadedPlaylistTracks = trackDao.getDownloadedPlaylistTracks().map { it.toDomain() }
+            if (downloadedPlaylistTracks.isNotEmpty()) {
+                val localUriByCanonicalKey = LinkedHashMap<String, String>()
+                for (pt in downloadedPlaylistTracks) {
+                    val uri = pt.localUri?.takeIf { it.isNotBlank() } ?: continue
+                    val key = PlexTrackDeduplication.canonicalKey(pt.bookId, pt.id, pt.streamUrl) ?: continue
+                    if (key !in localUriByCanonicalKey) {
+                        localUriByCanonicalKey[key] = uri
+                    }
+                }
+                if (tracks.isNotEmpty() && localUriByCanonicalKey.isNotEmpty()) {
+                    tracks = tracks.map { track ->
+                        if (!track.localUri.isNullOrBlank()) {
+                            track
+                        } else {
+                            val key = PlexTrackDeduplication.canonicalKey(book.id, track.id, track.streamUrl)
+                            val sharedUri = key?.let { localUriByCanonicalKey[it] }
+                            if (sharedUri != null) track.copy(localUri = sharedUri) else track
+                        }
+                    }
+                }
+                matchedPlaylistAlbumTracks = PlaylistAlbumResolver.resolvePlaylistDerivedAlbums(
+                    allBooks = listOf(BookWithProgress(book, position)),
+                    downloadedPlaylistTracks = downloadedPlaylistTracks
+                ).firstOrNull { it.bookWithProgress.book.id == book.id }?.tracks.orEmpty()
+
+                if (tracks.isEmpty() && matchedPlaylistAlbumTracks.isNotEmpty()) {
+                    val built = PlaylistAlbumResolver.buildPlayableAlbumTracks(book.id, matchedPlaylistAlbumTracks)
+                    tracks = built.first
+                    chapters = built.second
+                }
+            }
+        }
+
         // Local MP4/M4B chapter parse fallback if chapters weren't extracted yet
         if (chapters.isEmpty() && tracks.isNotEmpty()) {
             val parsedLocal = parseLocalMp4ChaptersIfNeeded(book.id, tracks)
@@ -432,10 +516,17 @@ class LibraryRepository(
             }
         }
 
-        val (effectiveTracks, effectiveChapters) = if (!networkMonitor.isOnline.value && book.source == BookSource.PLEX) {
+        val restrictToLocalTracks = book.source == BookSource.PLEX &&
+            (localOnly || !networkMonitor.isOnline.value)
+        var (effectiveTracks, effectiveChapters) = if (restrictToLocalTracks) {
             filterTracksForOfflinePlayback(tracks, chapters)
         } else {
             tracks to chapters
+        }
+        if (restrictToLocalTracks && effectiveTracks.isEmpty() && matchedPlaylistAlbumTracks.isNotEmpty()) {
+            val built = PlaylistAlbumResolver.buildPlayableAlbumTracks(book.id, matchedPlaylistAlbumTracks)
+            effectiveTracks = built.first
+            effectiveChapters = built.second
         }
 
         return LoadedBookDetails(
@@ -443,6 +534,23 @@ class LibraryRepository(
             tracks = effectiveTracks,
             chapters = effectiveChapters,
             position = position
+        )
+    }
+
+    private suspend fun loadVirtualPlaylistAlbumDetails(bookId: String): LoadedBookDetails? {
+        val allBooks = bookDao.getAllBooks().map { BookWithProgress(it.toDomain()) }
+        val downloadedPlaylistTracks = trackDao.getDownloadedPlaylistTracks().map { it.toDomain() }
+        val resolved = PlaylistAlbumResolver.resolvePlaylistDerivedAlbums(
+            allBooks = allBooks,
+            downloadedPlaylistTracks = downloadedPlaylistTracks
+        ).firstOrNull { it.bookWithProgress.book.id == bookId } ?: return null
+        val (tracks, chapters) = PlaylistAlbumResolver.buildPlayableAlbumTracks(bookId, resolved.tracks)
+        if (tracks.isEmpty()) return null
+        return LoadedBookDetails(
+            book = resolved.bookWithProgress.book,
+            tracks = tracks,
+            chapters = chapters,
+            position = null
         )
     }
 

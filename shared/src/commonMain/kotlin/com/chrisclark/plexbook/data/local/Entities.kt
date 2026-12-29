@@ -67,7 +67,10 @@ data class TrackEntity(
     val isFinished: Boolean = false,
     @ColumnInfo(defaultValue = "0")
     val positionMs: Long = 0L,
-    val chaptersUrl: String? = null
+    val chaptersUrl: String? = null,
+    val albumRatingKey: String? = null,
+    val albumTitle: String? = null,
+    val artistName: String? = null
 )
 
 @Entity(
@@ -252,7 +255,10 @@ fun TrackEntity.toDomain(): Track = Track(
     isArchived = isArchived,
     isFinished = isFinished,
     positionMs = positionMs,
-    chaptersUrl = chaptersUrl
+    chaptersUrl = chaptersUrl,
+    albumRatingKey = albumRatingKey,
+    albumTitle = albumTitle,
+    artistName = artistName
 )
 
 fun Track.toEntity(): TrackEntity = TrackEntity(
@@ -271,7 +277,10 @@ fun Track.toEntity(): TrackEntity = TrackEntity(
     isArchived = isArchived,
     isFinished = isFinished,
     positionMs = positionMs,
-    chaptersUrl = chaptersUrl
+    chaptersUrl = chaptersUrl,
+    albumRatingKey = albumRatingKey,
+    albumTitle = albumTitle,
+    artistName = artistName
 )
 
 fun ChapterEntity.toDomain(): Chapter = Chapter(

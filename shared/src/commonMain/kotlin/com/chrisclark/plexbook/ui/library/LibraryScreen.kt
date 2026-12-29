@@ -551,7 +551,7 @@ fun LibraryScreen(
                 }
                 val plexAlbums = selectedArtistGroup?.albums
                     ?.map { it.book }
-                    ?.filter { it.source == BookSource.PLEX }
+                    ?.filter { it.source == BookSource.PLEX && !it.isVirtualPlaylistAlbum }
                     .orEmpty()
                 val isArtistDownloading = plexAlbums.any { album ->
                     val st = uiState.downloads[album.id]?.status
@@ -1411,7 +1411,7 @@ private fun ArtistCard(
     modifier: Modifier = Modifier
 ) {
     val extendedColors = LocalPlexBookColors.current
-    val plexAlbums = artist.albums.map { it.book }.filter { it.source == BookSource.PLEX }
+    val plexAlbums = artist.albums.map { it.book }.filter { it.source == BookSource.PLEX && !it.isVirtualPlaylistAlbum }
     val activeDownloads = plexAlbums.mapNotNull { album ->
         downloads[album.id]?.takeIf {
             it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
@@ -1421,6 +1421,9 @@ private fun ArtistCard(
     val downloadedCount = plexAlbums.count { it.isDownloaded }
     val allDownloaded = plexAlbums.isNotEmpty() && downloadedCount == plexAlbums.size
     val anyDownloaded = downloadedCount > 0
+    val playlistLocalTrackTotal = artist.albums
+        .filter { !it.book.isDownloaded }
+        .sumOf { it.localTrackCount }
 
     Card(
         modifier = modifier
@@ -1577,11 +1580,13 @@ private fun ArtistCard(
                     isDownloading -> "DOWNLOADING..."
                     allDownloaded -> "DOWNLOADED"
                     anyDownloaded -> "$downloadedCount/${plexAlbums.size} DOWNLOADED"
+                    playlistLocalTrackTotal > 0 ->
+                        if (playlistLocalTrackTotal == 1) "1 LOCAL TRACK" else "$playlistLocalTrackTotal LOCAL TRACKS"
                     else -> "ARTIST"
                 }
                 val statusColor = when {
                     isDownloading -> extendedColors.accentDark
-                    anyDownloaded -> extendedColors.downloadedText
+                    anyDownloaded || playlistLocalTrackTotal > 0 -> extendedColors.downloadedText
                     else -> extendedColors.accentDark
                 }
                 Text(

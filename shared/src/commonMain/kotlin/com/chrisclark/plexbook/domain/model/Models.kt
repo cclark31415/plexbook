@@ -32,6 +32,8 @@ enum class SavedAppRoute {
 }
 
 const val PLEX_PLAYLIST_SECTION_KEY = "__plex_playlists__"
+const val PLAYLIST_ALBUM_ID_PREFIX = "plex-playlist-album-"
+const val PLAYLIST_ALBUM_SECTION_KEY = "__plex_playlist_albums__"
 const val PODCAST_NOW_PLAYING_BOOK_ID = "podcast-now-playing"
 
 fun isAudiobookSectionTitle(title: String): Boolean {
@@ -96,6 +98,9 @@ data class Book(
     val isPlaylistItem: Boolean
         get() = source == BookSource.PLEX &&
             librarySectionKey == PLEX_PLAYLIST_SECTION_KEY
+
+    val isVirtualPlaylistAlbum: Boolean
+        get() = id.startsWith(PLAYLIST_ALBUM_ID_PREFIX)
 
     val isMusicLibraryItem: Boolean
         get() = source == BookSource.PLEX &&
@@ -248,7 +253,10 @@ data class Track(
     val isArchived: Boolean = false,
     val isFinished: Boolean = false,
     val positionMs: Long = 0L,
-    val chaptersUrl: String? = null
+    val chaptersUrl: String? = null,
+    val albumRatingKey: String? = null,
+    val albumTitle: String? = null,
+    val artistName: String? = null
 ) {
     val playableUri: String?
         get() = localUri?.takeIf { it.isNotBlank() } ?: streamUrl?.takeIf { it.isNotBlank() }
@@ -348,7 +356,8 @@ data class PlaybackPosition(
 
 data class BookWithProgress(
     val book: Book,
-    val position: PlaybackPosition? = null
+    val position: PlaybackPosition? = null,
+    val localTrackCount: Int = 0
 ) {
     val progressPercent: Float
         get() = position?.percent?.coerceIn(0f, 1f) ?: 0f
@@ -450,6 +459,7 @@ data class AppPreferences(
     val lastShowPodcastNowPlaying: Boolean = false,
     val maxSimultaneousDownloads: Int = DEFAULT_SIMULTANEOUS_DOWNLOADS,
     val backgroundDownloadsEnabled: Boolean = true,
+    val downloadOnWifiOnly: Boolean = false,
     val podcastAutoDownloadEnabled: Boolean = true,
     val podcastAutoDownloadCount: Int = DEFAULT_PODCAST_AUTO_DOWNLOAD,
     val podcastAutoArchiveFinished: Boolean = true,

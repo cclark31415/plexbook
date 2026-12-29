@@ -85,6 +85,10 @@ class PreferencesViewModel(
         viewModelScope.launch { preferencesRepository.setBackgroundDownloadsEnabled(enabled) }
     }
 
+    fun setDownloadOnWifiOnly(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setDownloadOnWifiOnly(enabled) }
+    }
+
     fun setPodcastAutoDownloadEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setPodcastAutoDownloadEnabled(enabled)

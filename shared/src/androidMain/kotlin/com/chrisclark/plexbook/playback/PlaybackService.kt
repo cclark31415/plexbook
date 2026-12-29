@@ -113,6 +113,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         const val EXTRA_POSITION_MS = "position_ms"
         const val EXTRA_AUTO_PLAY = "auto_play"
         const val EXTRA_CHAPTER_INDEX = "chapter_index"
+        const val EXTRA_LOCAL_ONLY = "local_only"
 
         private const val SEEK_INCREMENT_MS = 30_000L
         private const val POSITION_SAVE_INTERVAL_MS = 5_000L
@@ -907,7 +908,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                     return@launch
                 }
             }
-            if (!book.isPodcastNowPlayingQueue) {
+            if (!book.isPodcastNowPlayingQueue && !book.isVirtualPlaylistAlbum) {
                 playbackRepository.savePosition(
                     bookId = book.id,
                     trackIndex = trackIdx,
@@ -938,7 +939,7 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                     val saved = podcastRepository.saveEpisodePosition(currentTrack.id, posMs)
                     if (!saved) return@withTimeoutOrNull
                 }
-                if (!book.isPodcastNowPlayingQueue) {
+                if (!book.isPodcastNowPlayingQueue && !book.isVirtualPlaylistAlbum) {
                     playbackRepository.savePosition(
                         bookId = book.id,
                         trackIndex = trackIdx,
@@ -956,10 +957,11 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         bookId: String,
         requestedTrackIndex: Int?,
         requestedPositionMs: Long?,
-        autoPlay: Boolean
+        autoPlay: Boolean,
+        localOnly: Boolean = false
     ): Boolean {
         val p = player ?: return false
-        val details = libraryRepository.loadBookDetails(bookId) ?: return false
+        val details = libraryRepository.loadBookDetails(bookId, localOnly = localOnly) ?: return false
         if (details.tracks.isEmpty()) return false
 
         // Persist previous book before switching
@@ -1034,7 +1036,10 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
         lastSavedAtMs = System.currentTimeMillis()
         val startTrackArchived = details.book.isPodcastItem &&
             details.tracks.getOrNull(startTrack)?.isArchived == true
-        if (!details.book.isPodcastNowPlayingQueue && !startTrackArchived) {
+        if (!details.book.isPodcastNowPlayingQueue &&
+            !details.book.isVirtualPlaylistAlbum &&
+            !startTrackArchived
+        ) {
             serviceScope.launch(Dispatchers.IO) {
                 playbackRepository.savePosition(
                     bookId = details.book.id,
@@ -1317,8 +1322,9 @@ class PlaybackService : MediaLibraryService(), KoinComponent {
                     val trackIdx = if (args.containsKey(EXTRA_TRACK_INDEX)) args.getInt(EXTRA_TRACK_INDEX) else null
                     val posMs = if (args.containsKey(EXTRA_POSITION_MS)) args.getLong(EXTRA_POSITION_MS) else null
                     val autoPlay = args.getBoolean(EXTRA_AUTO_PLAY, true)
+                    val localOnly = args.getBoolean(EXTRA_LOCAL_ONLY, false)
                     serviceScope.future {
-                        val ok = loadAndPrepareBook(bookId, trackIdx, posMs, autoPlay)
+                        val ok = loadAndPrepareBook(bookId, trackIdx, posMs, autoPlay, localOnly)
                         if (ok) {
                             SessionResult(SessionResult.RESULT_SUCCESS)
                         } else {

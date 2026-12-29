@@ -8,6 +8,7 @@ import com.chrisclark.plexbook.domain.model.PlaybackPosition
 import com.chrisclark.plexbook.domain.model.PodcastNowPlayingItem
 import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.model.isAudiobookSectionTitle
+import com.chrisclark.plexbook.domain.util.PlaylistAlbumResolver
 import com.chrisclark.plexbook.ui.library.buildMusicHomeThumbnails
 import com.chrisclark.plexbook.ui.library.buildPodcastHomeThumbnails
 import com.chrisclark.plexbook.ui.library.groupAlbumsByArtist
@@ -255,5 +256,155 @@ class LibraryContentFilterTest {
             listOf("https://img/a1.jpg", "https://img/a2.jpg", "https://img/a3.jpg"),
             buildMusicHomeThumbnails(album1.book, singleAlbumTracks, listOf(album1, album2, album3))
         )
+    }
+
+    @Test
+    fun resolvesPlaylistTracksIntoSyncedAndVirtualAlbumsAndGroupsByArtist() {
+        val syncedAlbum = BookWithProgress(
+            Book(
+                id = "plex-500",
+                source = BookSource.PLEX,
+                title = "Random Access Memories",
+                sortTitle = "random access memories",
+                author = "Daft Punk",
+                ratingKey = "500",
+                thumbUrl = "https://plex.invalid/library/metadata/500/thumb",
+                librarySectionKey = "2",
+                librarySectionTitle = "Music",
+                isDownloaded = false
+            )
+        )
+        val legacySyncedAlbum = BookWithProgress(
+            Book(
+                id = "plex-600",
+                source = BookSource.PLEX,
+                title = "Abbey Road",
+                sortTitle = "abbey road",
+                author = "The Beatles",
+                ratingKey = "600",
+                thumbUrl = "https://plex.invalid/library/metadata/600/thumb",
+                librarySectionKey = "2",
+                librarySectionTitle = "Music",
+                isDownloaded = false
+            )
+        )
+
+        val downloadedPlaylistTracks = listOf(
+            // Matches syncedAlbum via explicit albumRatingKey
+            Track(
+                id = "plex-playlist-1-tr-0-part-101",
+                bookId = "plex-playlist-1",
+                trackIndex = 0,
+                title = "Get Lucky \u2014 Daft Punk",
+                durationMs = 248_000L,
+                streamUrl = "https://plex.invalid/library/parts/101/file.flac",
+                localUri = "/storage/shared_tracks/part-101.flac",
+                albumRatingKey = "500",
+                albumTitle = "Random Access Memories",
+                artistName = "Daft Punk"
+            ),
+            // Duplicate of same song in a second playlist — should be deduplicated
+            Track(
+                id = "plex-playlist-2-tr-3-part-101",
+                bookId = "plex-playlist-2",
+                trackIndex = 3,
+                title = "Get Lucky \u2014 Daft Punk",
+                durationMs = 248_000L,
+                streamUrl = "https://plex.invalid/library/parts/101/file.flac",
+                localUri = "/storage/shared_tracks/part-101.flac",
+                albumRatingKey = "500",
+                albumTitle = "Random Access Memories",
+                artistName = "Daft Punk"
+            ),
+            // Second track from syncedAlbum
+            Track(
+                id = "plex-playlist-1-tr-1-part-102",
+                bookId = "plex-playlist-1",
+                trackIndex = 1,
+                title = "Instant Crush \u2014 Daft Punk",
+                durationMs = 337_000L,
+                streamUrl = "https://plex.invalid/library/parts/102/file.flac",
+                localUri = "/storage/shared_tracks/part-102.flac",
+                albumRatingKey = "500",
+                albumTitle = "Random Access Memories",
+                artistName = "Daft Punk"
+            ),
+            // Legacy downloaded playlist track with null albumRatingKey/albumTitle, resolved via thumbUrl
+            Track(
+                id = "plex-playlist-1-tr-2-part-201",
+                bookId = "plex-playlist-1",
+                trackIndex = 2,
+                title = "Come Together \u2014 The Beatles",
+                durationMs = 259_000L,
+                streamUrl = "https://plex.invalid/library/parts/201/file.mp3",
+                localUri = "/storage/shared_tracks/part-201.mp3",
+                thumbUrl = "https://plex.invalid/library/metadata/600/thumb?X-Plex-Token=abc"
+            ),
+            // Track from an album NOT present in synced library -> virtual playlist album
+            Track(
+                id = "plex-playlist-2-tr-0-part-301",
+                bookId = "plex-playlist-2",
+                trackIndex = 0,
+                title = "Time \u2014 Pink Floyd",
+                durationMs = 413_000L,
+                streamUrl = "https://plex.invalid/library/parts/301/file.flac",
+                localUri = "/storage/shared_tracks/part-301.flac",
+                thumbUrl = "https://plex.invalid/library/metadata/700/thumb",
+                albumRatingKey = "700",
+                albumTitle = "The Dark Side of the Moon",
+                artistName = "Pink Floyd"
+            ),
+            // Non-downloaded playlist track should be ignored
+            Track(
+                id = "plex-playlist-2-tr-1-part-401",
+                bookId = "plex-playlist-2",
+                trackIndex = 1,
+                title = "Money \u2014 Pink Floyd",
+                durationMs = 382_000L,
+                streamUrl = "https://plex.invalid/library/parts/401/file.flac",
+                localUri = null,
+                albumRatingKey = "700",
+                albumTitle = "The Dark Side of the Moon",
+                artistName = "Pink Floyd"
+            )
+        )
+
+        val resolved = PlaylistAlbumResolver.resolvePlaylistDerivedAlbums(
+            allBooks = listOf(syncedAlbum, legacySyncedAlbum),
+            downloadedPlaylistTracks = downloadedPlaylistTracks
+        )
+
+        assertEquals(3, resolved.size)
+        val byTitle = resolved.associateBy { it.bookWithProgress.book.title }
+
+        val ram = byTitle.getValue("Random Access Memories")
+        assertTrue(ram.isDirectBookMatch)
+        assertFalse(ram.bookWithProgress.book.isVirtualPlaylistAlbum)
+        assertEquals("plex-500", ram.bookWithProgress.book.id)
+        assertEquals(2, ram.bookWithProgress.localTrackCount)
+        assertEquals(2, ram.tracks.size)
+
+        val abbey = byTitle.getValue("Abbey Road")
+        assertTrue(abbey.isDirectBookMatch)
+        assertEquals("plex-600", abbey.bookWithProgress.book.id)
+        assertEquals(1, abbey.bookWithProgress.localTrackCount)
+
+        val dsotm = byTitle.getValue("The Dark Side of the Moon")
+        assertFalse(dsotm.isDirectBookMatch)
+        assertTrue(dsotm.bookWithProgress.book.isVirtualPlaylistAlbum)
+        assertTrue(dsotm.bookWithProgress.book.isMusicLibraryItem)
+        assertEquals("Pink Floyd", dsotm.bookWithProgress.book.author)
+        assertEquals(1, dsotm.bookWithProgress.localTrackCount)
+
+        val artistGroups = groupAlbumsByArtist(resolved.map { it.bookWithProgress })
+        assertEquals(listOf("The Beatles", "Daft Punk", "Pink Floyd"), artistGroups.map { it.name })
+
+        val (playableTracks, playableChapters) = PlaylistAlbumResolver.buildPlayableAlbumTracks(
+            albumBookId = ram.bookWithProgress.book.id,
+            playlistTracks = ram.tracks
+        )
+        assertEquals(listOf("Get Lucky", "Instant Crush"), playableTracks.map { it.title })
+        assertEquals(listOf("Get Lucky", "Instant Crush"), playableChapters.map { it.title })
+        assertEquals(listOf(0, 1), playableTracks.map { it.trackIndex })
     }
 }

@@ -60,7 +60,8 @@ class IosAudioPlayerController : AudioPlayerController {
         chapters: List<Chapter>,
         startTrackIndex: Int,
         startPositionMs: Long,
-        autoPlay: Boolean
+        autoPlay: Boolean,
+        localOnly: Boolean
     ) {
         _playbackState.value = PlaybackState(
             book = book,

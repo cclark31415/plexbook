@@ -376,6 +376,8 @@ class PodcastChaptersTest {
         override suspend fun updateEpisodeFinished(trackId: String, finished: Boolean) = Unit
         override suspend fun updateEpisodePosition(trackId: String, positionMs: Long) = Unit
         override suspend fun getAllDownloadedTracks(): List<TrackEntity> = items.filter { !it.localUri.isNullOrBlank() }
+        override fun observeDownloadedPlaylistTracks(): Flow<List<TrackEntity>> = flowOf(emptyList())
+        override suspend fun getDownloadedPlaylistTracks(): List<TrackEntity> = emptyList()
         override suspend fun countTracksUsingLocalUri(localUri: String): Int = items.count { it.localUri == localUri }
     }
 

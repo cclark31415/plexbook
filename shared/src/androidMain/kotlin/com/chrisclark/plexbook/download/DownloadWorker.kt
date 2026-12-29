@@ -3,6 +3,7 @@ package com.chrisclark.plexbook.download
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
@@ -95,6 +96,9 @@ class DownloadWorker(
 
         // Ensure coordinator has the latest persisted settings even on cold background wake
         val prefs = preferencesRepository.preferences.first()
+        if (prefs.downloadOnWifiOnly && isActiveNetworkMetered()) {
+            return@withContext Result.retry()
+        }
         downloadCoordinator.updateSettings(
             maxSimultaneousDownloads = prefs.maxSimultaneousDownloads,
             backgroundDownloadsEnabled = prefs.backgroundDownloadsEnabled
@@ -479,6 +483,12 @@ class DownloadWorker(
                 runCatching { tempFile.delete() }
             }
         }
+    }
+
+    private fun isActiveNetworkMetered(): Boolean {
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        return cm.isActiveNetworkMetered
     }
 
     private fun ensureNotificationChannel() {

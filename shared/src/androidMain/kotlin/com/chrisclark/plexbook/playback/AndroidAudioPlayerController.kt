@@ -74,7 +74,8 @@ class AndroidAudioPlayerController(
         chapters: List<Chapter>,
         startTrackIndex: Int,
         startPositionMs: Long,
-        autoPlay: Boolean
+        autoPlay: Boolean,
+        localOnly: Boolean
     ) {
         val controller = getController()
         val args = Bundle().apply {
@@ -82,6 +83,7 @@ class AndroidAudioPlayerController(
             putInt(PlaybackService.EXTRA_TRACK_INDEX, startTrackIndex)
             putLong(PlaybackService.EXTRA_POSITION_MS, startPositionMs)
             putBoolean(PlaybackService.EXTRA_AUTO_PLAY, autoPlay)
+            putBoolean(PlaybackService.EXTRA_LOCAL_ONLY, localOnly)
         }
         controller.sendCustomCommand(
             SessionCommand(PlaybackService.ACTION_LOAD_BOOK, Bundle.EMPTY),

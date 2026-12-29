@@ -62,6 +62,7 @@ data class PlexMetadataContainerDto(
 data class PlexMetadataDto(
     val ratingKey: String = "",
     val title: String = "",
+    val parentRatingKey: String? = null,
     val parentTitle: String? = null,
     val grandparentTitle: String? = null,
     val originalTitle: String? = null,

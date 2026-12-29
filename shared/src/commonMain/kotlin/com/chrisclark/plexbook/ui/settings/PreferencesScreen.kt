@@ -67,6 +67,7 @@ fun PreferencesScreen(
     modifier: Modifier = Modifier,
     onSetMaxSimultaneousDownloads: (Int) -> Unit = {},
     onSetBackgroundDownloadsEnabled: (Boolean) -> Unit = {},
+    onSetDownloadOnWifiOnly: (Boolean) -> Unit = {},
     onSetPodcastAutoDownloadEnabled: (Boolean) -> Unit = {},
     onSetPodcastAutoDownloadCount: (Int) -> Unit = {},
     onSetPodcastAutoArchiveFinished: (Boolean) -> Unit = {},
@@ -267,6 +268,39 @@ fun PreferencesScreen(
                     HorizontalDivider(thickness = 1.dp, color = extendedColors.border.copy(alpha = 0.6f))
                     Spacer(modifier = Modifier.height(4.dp))
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Download on Wi-Fi only",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Only download audiobooks, music, playlists, and podcast episodes when connected to an unmetered Wi-Fi network",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extendedColors.muted
+                            )
+                        }
+                        Switch(
+                            checked = prefs.downloadOnWifiOnly,
+                            onCheckedChange = onSetDownloadOnWifiOnly,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = WarmLightText,
+                                checkedTrackColor = extendedColors.accent,
+                                uncheckedBorderColor = extendedColors.border
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    HorizontalDivider(thickness = 1.dp, color = extendedColors.border.copy(alpha = 0.6f))
+                    Spacer(modifier = Modifier.height(4.dp))
+
                     Text(
                         text = "Simultaneous downloads",
                         style = MaterialTheme.typography.labelLarge,
@@ -311,7 +345,7 @@ fun PreferencesScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Automatically download the newest unarchived episodes when feeds are added or refreshed",
+                                text = "Automatically check subscribed feeds every 4 hours and download the newest unarchived episodes",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = extendedColors.muted
                             )

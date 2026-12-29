@@ -817,6 +817,7 @@ fun PlayerScreen(
     if (showChapterSheet && book != null) {
         val isMusicOrPlaylist = book.isMusicOrPlaylist
         val allowTrackDownloads = book.source == BookSource.PLEX &&
+            !book.isVirtualPlaylistAlbum &&
             (isMusicOrPlaylist || uiState.effectiveTracks.size > 1)
         ChapterSelectionSheet(
             chapters = playback.chapters,
@@ -1471,7 +1472,7 @@ private fun MusicControlsSection(
             }
 
             // Secondary right action: quick download/saved toggle for current song (or spectrum toggle for local)
-            if (book.source == BookSource.PLEX && currentTrack != null) {
+            if (book.source == BookSource.PLEX && !book.isVirtualPlaylistAlbum && currentTrack != null) {
                 when {
                     isTrackDownloading -> {
                         IconButton(
@@ -1614,7 +1615,7 @@ private fun MusicControlsSection(
         }
 
         // Compact Album/Playlist Download bar or progress when applicable
-        if (book.source == BookSource.PLEX && (!uiState.areAllTracksDownloaded || isActiveAlbumDownload)) {
+        if (book.source == BookSource.PLEX && !book.isVirtualPlaylistAlbum && (!uiState.areAllTracksDownloaded || isActiveAlbumDownload)) {
             if (isActiveAlbumDownload) {
                 Spacer(modifier = Modifier.height(10.dp))
                 val dl = uiState.activeDownload!!
@@ -2377,6 +2378,7 @@ private fun PlayerControlsSection(
             currentTrackDownload?.status == DownloadStatus.QUEUED
         val shouldShowDownloadSection = book != null &&
             book.source == BookSource.PLEX &&
+            !book.isVirtualPlaylistAlbum &&
             (!uiState.areAllTracksDownloaded || isActiveBookDownload || isActiveTrackDownload)
 
         if (shouldShowDownloadSection) {

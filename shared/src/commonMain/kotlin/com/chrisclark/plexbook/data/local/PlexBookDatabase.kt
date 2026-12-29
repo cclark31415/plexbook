@@ -20,7 +20,7 @@ import kotlinx.coroutines.IO
         PodcastFeedEntity::class,
         PodcastNowPlayingEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 @ConstructedBy(PlexBookDatabaseConstructor::class)
@@ -143,13 +143,29 @@ val MIGRATION_6_7: Migration = object : Migration(6, 7) {
     }
 }
 
+val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE tracks ADD COLUMN albumRatingKey TEXT")
+        connection.execSQL("ALTER TABLE tracks ADD COLUMN albumTitle TEXT")
+        connection.execSQL("ALTER TABLE tracks ADD COLUMN artistName TEXT")
+    }
+}
+
 fun buildPlexBookDatabase(
     builder: RoomDatabase.Builder<PlexBookDatabase>
 ): PlexBookDatabase {
     return builder
         .setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        .addMigrations(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8
+        )
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
 }

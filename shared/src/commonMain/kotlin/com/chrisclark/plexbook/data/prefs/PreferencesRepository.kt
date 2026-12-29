@@ -56,6 +56,7 @@ class PreferencesRepository(
         val LAST_SHOW_PODCAST_NOW_PLAYING = booleanPreferencesKey("last_show_podcast_now_playing")
         val MAX_SIMULTANEOUS_DOWNLOADS_KEY = intPreferencesKey("max_simultaneous_downloads")
         val BACKGROUND_DOWNLOADS_ENABLED = booleanPreferencesKey("background_downloads_enabled")
+        val DOWNLOAD_ON_WIFI_ONLY = booleanPreferencesKey("download_on_wifi_only")
         val PODCAST_AUTO_DOWNLOAD_ENABLED = booleanPreferencesKey("podcast_auto_download_enabled")
         val PODCAST_AUTO_DOWNLOAD_COUNT = intPreferencesKey("podcast_auto_download_count")
         val PODCAST_AUTO_ARCHIVE_FINISHED = booleanPreferencesKey("podcast_auto_archive_finished")
@@ -97,6 +98,7 @@ class PreferencesRepository(
                 ?: DEFAULT_SIMULTANEOUS_DOWNLOADS)
                 .coerceIn(MIN_SIMULTANEOUS_DOWNLOADS, MAX_SIMULTANEOUS_DOWNLOADS),
             backgroundDownloadsEnabled = prefs[Keys.BACKGROUND_DOWNLOADS_ENABLED] ?: true,
+            downloadOnWifiOnly = prefs[Keys.DOWNLOAD_ON_WIFI_ONLY] ?: false,
             podcastAutoDownloadEnabled = prefs[Keys.PODCAST_AUTO_DOWNLOAD_ENABLED] ?: true,
             podcastAutoDownloadCount = (prefs[Keys.PODCAST_AUTO_DOWNLOAD_COUNT]
                 ?: DEFAULT_PODCAST_AUTO_DOWNLOAD)
@@ -245,6 +247,10 @@ class PreferencesRepository(
 
     suspend fun setBackgroundDownloadsEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.BACKGROUND_DOWNLOADS_ENABLED] = enabled }
+    }
+
+    suspend fun setDownloadOnWifiOnly(enabled: Boolean) {
+        dataStore.edit { it[Keys.DOWNLOAD_ON_WIFI_ONLY] = enabled }
     }
 
     suspend fun setPodcastAutoDownloadEnabled(enabled: Boolean) {

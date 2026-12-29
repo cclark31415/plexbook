@@ -25,6 +25,7 @@ import com.chrisclark.plexbook.domain.model.LibraryContentFilter
 import com.chrisclark.plexbook.domain.model.PODCAST_NOW_PLAYING_BOOK_ID
 import com.chrisclark.plexbook.domain.model.PlayerVisualMode
 import com.chrisclark.plexbook.domain.model.SavedAppRoute
+import com.chrisclark.plexbook.domain.model.SourceFilter
 import com.chrisclark.plexbook.platform.FullscreenOrientation
 import com.chrisclark.plexbook.platform.PlatformFullscreenVideoEffect
 import com.chrisclark.plexbook.ui.adaptive.AdaptiveLayoutInfo
@@ -188,7 +189,11 @@ fun PlexBookApp(
                                 onRefresh = { libraryViewModel.refreshLibrary(silent = false) },
                                 onBookClick = { bookId ->
                                     startupRestored = true
-                                    playerViewModel.openBook(bookId, autoPlay = true)
+                                    playerViewModel.openBook(
+                                        bookId = bookId,
+                                        autoPlay = true,
+                                        localOnly = libraryState.sourceFilter == SourceFilter.LOCAL
+                                    )
                                     activeRoute = PlexBookRoute.PLAYER
                                 },
                                 onMiniPlayerClick = {
@@ -376,6 +381,7 @@ fun PlexBookApp(
                                     }
                                     preferencesViewModel.setBackgroundDownloadsEnabled(enabled)
                                 },
+                                onSetDownloadOnWifiOnly = preferencesViewModel::setDownloadOnWifiOnly,
                                 onSetPodcastAutoDownloadEnabled = preferencesViewModel::setPodcastAutoDownloadEnabled,
                                 onSetPodcastAutoDownloadCount = preferencesViewModel::setPodcastAutoDownloadCount,
                                 onSetPodcastAutoArchiveFinished = preferencesViewModel::setPodcastAutoArchiveFinished,

@@ -91,7 +91,19 @@ data class PlayerUiState(
         get() = availableModes.size >= 2
 
     val effectiveTracks: List<Track>
-        get() = liveTracks.ifEmpty { playbackState.tracks }
+        get() {
+            if (playbackState.tracks.isEmpty()) return liveTracks
+            if (liveTracks.isEmpty()) return playbackState.tracks
+            val liveById = liveTracks.associateBy { it.id }
+            return playbackState.tracks.map { track ->
+                val live = liveById[track.id] ?: return@map track
+                when {
+                    !live.localUri.isNullOrBlank() -> live
+                    !track.localUri.isNullOrBlank() -> live.copy(localUri = track.localUri)
+                    else -> live
+                }
+            }
+        }
 
     val downloadedTrackCount: Int
         get() = effectiveTracks.count { !it.localUri.isNullOrBlank() }
@@ -106,7 +118,12 @@ data class PlayerUiState(
     val currentTrackWithLiveDownload: Track?
         get() {
             val activeTrack = playbackState.currentTrack ?: return null
-            return liveTracks.firstOrNull { it.id == activeTrack.id } ?: activeTrack
+            val live = liveTracks.firstOrNull { it.id == activeTrack.id } ?: return activeTrack
+            return when {
+                !live.localUri.isNullOrBlank() -> live
+                !activeTrack.localUri.isNullOrBlank() -> live.copy(localUri = activeTrack.localUri)
+                else -> live
+            }
         }
 }
 
@@ -126,6 +143,7 @@ class PlayerViewModel(
     private val _isLoadingBook = MutableStateFlow(false)
     private val _videoDisplayRequested = MutableStateFlow(false)
     private var suppressNextPodcastFinishNotice = false
+    private var activeBookLocalOnly = false
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -283,14 +301,20 @@ class PlayerViewModel(
     suspend fun restoreLastPlayedBookIfAvailable(): Boolean {
         val currentBook = audioPlayerController.playbackState.value.book
         if (currentBook != null) {
-            return networkMonitor.isOnline.value || currentBook.isLocallyAvailable
+            val hasLocalTrack = currentBook.isLocallyAvailable ||
+                currentBook.isVirtualPlaylistAlbum ||
+                audioPlayerController.playbackState.value.tracks.any { it.isDownloaded }
+            return networkMonitor.isOnline.value || hasLocalTrack
         }
         val lastBookId = preferencesRepository.preferences.first().lastPlayedBookId
             ?.takeIf { it.isNotBlank() }
             ?: return false
         val bookMeta = libraryRepository.getBookById(lastBookId) ?: return false
-        if (!networkMonitor.isOnline.value && !bookMeta.isLocallyAvailable) {
-            return false
+        if (!networkMonitor.isOnline.value && !bookMeta.isLocallyAvailable && !bookMeta.isVirtualPlaylistAlbum) {
+            val offlineDetails = libraryRepository.loadBookDetails(lastBookId, localOnly = true)
+            if (offlineDetails == null || offlineDetails.tracks.none { it.isDownloaded }) {
+                return false
+            }
         }
         openBook(lastBookId, autoPlay = false, silentFailure = true)
         return true
@@ -300,12 +324,20 @@ class PlayerViewModel(
         bookId: String,
         autoPlay: Boolean = true,
         silentFailure: Boolean = false,
-        startTrackIndex: Int? = null
+        startTrackIndex: Int? = null,
+        localOnly: Boolean = false
     ) {
         val currentState = audioPlayerController.playbackState.value
         val currentBook = currentState.book
-        if (currentBook?.id == bookId && startTrackIndex == null && !currentBook.isPodcastNowPlayingQueue) {
-            if (!networkMonitor.isOnline.value && !currentBook.isLocallyAvailable) {
+        if (currentBook?.id == bookId &&
+            startTrackIndex == null &&
+            !currentBook.isPodcastNowPlayingQueue &&
+            activeBookLocalOnly == localOnly
+        ) {
+            val hasLocalTrack = currentBook.isLocallyAvailable ||
+                currentBook.isVirtualPlaylistAlbum ||
+                currentState.tracks.any { it.isDownloaded }
+            if (!networkMonitor.isOnline.value && !hasLocalTrack) {
                 if (!silentFailure) {
                     _messages.tryEmit("Offline mode: only locally stored items can be played.")
                 }
@@ -322,7 +354,7 @@ class PlayerViewModel(
             runCatching {
                 val bookMeta = libraryRepository.getBookById(bookId)
                     ?: throw IllegalStateException("Item not found")
-                val details = libraryRepository.loadBookDetails(bookId)
+                val details = libraryRepository.loadBookDetails(bookId, localOnly = localOnly)
                     ?: throw IllegalStateException("Item not found")
                 if (details.tracks.isEmpty()) {
                     throw IllegalStateException("No playable audio tracks available")
@@ -348,13 +380,15 @@ class PlayerViewModel(
                 } else {
                     details.position?.positionMs ?: 0L
                 }
+                activeBookLocalOnly = localOnly
                 audioPlayerController.loadBook(
                     book = details.book,
                     tracks = details.tracks,
                     chapters = details.chapters,
                     startTrackIndex = startTrack,
                     startPositionMs = startPos,
-                    autoPlay = autoPlay
+                    autoPlay = autoPlay,
+                    localOnly = localOnly
                 )
             }.onFailure { err ->
                 if (!silentFailure) {
@@ -464,6 +498,7 @@ class PlayerViewModel(
 
     fun downloadCurrentBook() {
         val book = uiState.value.playbackState.book ?: return
+        if (book.isVirtualPlaylistAlbum) return
         if (!networkMonitor.isOnline.value) {
             _messages.tryEmit("Cannot download while offline")
             return
@@ -474,6 +509,7 @@ class PlayerViewModel(
 
     fun downloadTrack(trackId: String) {
         val book = uiState.value.playbackState.book ?: return
+        if (book.isVirtualPlaylistAlbum) return
         if (!networkMonitor.isOnline.value) {
             _messages.tryEmit("Cannot download while offline")
             return
@@ -496,6 +532,12 @@ class PlayerViewModel(
 
     fun deleteDownloadedTrack(trackId: String) {
         val book = uiState.value.playbackState.book ?: return
+        if (book.isVirtualPlaylistAlbum ||
+            (book.isMusicLibraryItem && uiState.value.liveTracks.firstOrNull { it.id == trackId }?.isDownloaded != true)
+        ) {
+            _messages.tryEmit("Track is stored via a downloaded playlist")
+            return
+        }
         viewModelScope.launch {
             val current = audioPlayerController.playbackState.value
             val isDeletingActiveTrack = current.currentTrack?.id == trackId
@@ -506,7 +548,7 @@ class PlayerViewModel(
             _messages.tryEmit("Downloaded song removed")
 
             if (!networkMonitor.isOnline.value) {
-                val details = libraryRepository.loadBookDetails(book.id)
+                val details = libraryRepository.loadBookDetails(book.id, localOnly = activeBookLocalOnly)
                 if (details == null || details.tracks.isEmpty()) {
                     suppressNextPodcastFinishNotice = true
                     audioPlayerController.stopAndClear()
@@ -518,11 +560,12 @@ class PlayerViewModel(
                         chapters = details.chapters,
                         startTrackIndex = 0,
                         startPositionMs = 0L,
-                        autoPlay = false
+                        autoPlay = false,
+                        localOnly = activeBookLocalOnly
                     )
                 }
             } else if (isDeletingActiveTrack) {
-                val details = libraryRepository.loadBookDetails(book.id)
+                val details = libraryRepository.loadBookDetails(book.id, localOnly = activeBookLocalOnly)
                 if (details != null && details.tracks.isNotEmpty()) {
                     audioPlayerController.loadBook(
                         book = details.book,
@@ -530,7 +573,8 @@ class PlayerViewModel(
                         chapters = details.chapters,
                         startTrackIndex = current.currentTrackIndex.coerceIn(0, details.tracks.lastIndex),
                         startPositionMs = current.currentPositionMs,
-                        autoPlay = current.isPlaying
+                        autoPlay = current.isPlaying,
+                        localOnly = activeBookLocalOnly
                     )
                 }
             }
@@ -550,7 +594,7 @@ class PlayerViewModel(
             if (isDeletingActiveBook) {
                 if (networkMonitor.isOnline.value) {
                     // Online: seamlessly fall back to streaming from Plex
-                    val details = libraryRepository.loadBookDetails(bookId)
+                    val details = libraryRepository.loadBookDetails(bookId, localOnly = activeBookLocalOnly)
                     if (details != null && details.tracks.isNotEmpty()) {
                         audioPlayerController.loadBook(
                             book = details.book,
@@ -558,7 +602,8 @@ class PlayerViewModel(
                             chapters = details.chapters,
                             startTrackIndex = current.currentTrackIndex.coerceIn(0, details.tracks.lastIndex),
                             startPositionMs = current.currentPositionMs,
-                            autoPlay = current.isPlaying
+                            autoPlay = current.isPlaying,
+                            localOnly = activeBookLocalOnly
                         )
                     } else {
                         suppressNextPodcastFinishNotice = true

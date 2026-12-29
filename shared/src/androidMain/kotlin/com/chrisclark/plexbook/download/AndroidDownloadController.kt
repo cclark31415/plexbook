@@ -18,17 +18,23 @@ import com.chrisclark.plexbook.domain.util.DownloadCoordinator
 import com.chrisclark.plexbook.domain.util.DownloadQueue
 import com.chrisclark.plexbook.domain.util.DownloadQueueItem
 import com.chrisclark.plexbook.platform.DownloadController
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+
+internal fun requiredNetworkTypeForDownloads(wifiOnly: Boolean): NetworkType =
+    if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
 
 class AndroidDownloadController(
     private val context: Context,
@@ -45,7 +51,10 @@ class AndroidDownloadController(
     private val downloadQueue = DownloadQueue()
     private val activeWorkIds = HashMap<String, UUID>()
     private val activeProgressByKey = HashMap<String, DownloadProgress>()
+    private val pendingDispatchJobs = HashSet<Job>()
+    private val startupReady = CompletableDeferred<Unit>()
     private var startupCleanupComplete = false
+    private var downloadOnWifiOnly = false
     private var completedSincePrune = 0
 
     private val _downloads = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
@@ -62,12 +71,28 @@ class AndroidDownloadController(
                     maxSimultaneousDownloads = prefs.maxSimultaneousDownloads,
                     backgroundDownloadsEnabled = prefs.backgroundDownloadsEnabled
                 )
-                val toDispatch = synchronized(queueLock) {
-                    val promoted = downloadQueue.updateMaxConcurrent(prefs.maxSimultaneousDownloads)
-                    if (startupCleanupComplete) promoted else emptyList()
+                val (promoted, activeToReschedule) = synchronized(queueLock) {
+                    val wifiChanged = downloadOnWifiOnly != prefs.downloadOnWifiOnly
+                    downloadOnWifiOnly = prefs.downloadOnWifiOnly
+                    val nextPromoted = downloadQueue.updateMaxConcurrent(prefs.maxSimultaneousDownloads)
+                    if (!startupCleanupComplete) {
+                        emptyList<DownloadQueueItem>() to emptyList<DownloadQueueItem>()
+                    } else if (wifiChanged) {
+                        // Re-enqueue active jobs immediately so WorkManager switches between
+                        // NetworkType.UNMETERED and NetworkType.CONNECTED right away.
+                        val promotedKeys = nextPromoted.map { it.key }.toSet()
+                        val existingActive = downloadQueue.snapshot().active.values
+                            .filter { it.key !in promotedKeys }
+                        nextPromoted to existingActive
+                    } else {
+                        nextPromoted to emptyList()
+                    }
                 }
-                if (toDispatch.isNotEmpty()) {
-                    dispatchItems(toDispatch)
+                if (promoted.isNotEmpty()) {
+                    dispatchItems(promoted)
+                }
+                if (activeToReschedule.isNotEmpty()) {
+                    dispatchItems(activeToReschedule, replaceActive = true)
                 }
             }
         }
@@ -75,37 +100,57 @@ class AndroidDownloadController(
         // One-time startup reconciliation: purge any stale/runaway WorkManager jobs from prior runs,
         // recover genuinely unfinished items into our strict max-3 FIFO queue, then start observing.
         scope.launch {
-            val initialPrefs = preferencesRepository.preferences.first()
-            synchronized(queueLock) {
-                downloadQueue.updateMaxConcurrent(initialPrefs.maxSimultaneousDownloads)
-            }
-
-            val recoveredItems = recoverUnfinishedWorkItems()
-            runCatching {
-                workManager.cancelAllWorkByTag(DownloadWorker.WORK_TAG).result.get()
-                workManager.pruneWork().result.get()
-            }
-
-            val toDispatch = synchronized(queueLock) {
-                startupCleanupComplete = true
-                for (item in recoveredItems) {
-                    downloadQueue.enqueueAndDrain(item)
+            try {
+                val initialPrefs = preferencesRepository.preferences.first()
+                synchronized(queueLock) {
+                    downloadOnWifiOnly = initialPrefs.downloadOnWifiOnly
+                    downloadQueue.updateMaxConcurrent(initialPrefs.maxSimultaneousDownloads)
                 }
-                // Drain any items enqueued before cleanup finished (plus recovered items) up to max 3
-                val alreadyActive = downloadQueue.snapshot().active.values
-                    .filter { it.key !in activeWorkIds }
-                val newlyDrained = downloadQueue.drainNextToStart()
-                (alreadyActive + newlyDrained).distinctBy { it.key }
+
+                val recoveredItems = recoverUnfinishedWorkItems()
+                runCatching {
+                    workManager.cancelAllWorkByTag(DownloadWorker.WORK_TAG).result.get()
+                    workManager.pruneWork().result.get()
+                }
+
+                val toDispatch = synchronized(queueLock) {
+                    startupCleanupComplete = true
+                    for (item in recoveredItems) {
+                        downloadQueue.enqueueAndDrain(item)
+                    }
+                    // Drain any items enqueued before cleanup finished (plus recovered items) up to max 3
+                    val alreadyActive = downloadQueue.snapshot().active.values
+                        .filter { it.key !in activeWorkIds }
+                    val newlyDrained = downloadQueue.drainNextToStart()
+                    (alreadyActive + newlyDrained).distinctBy { it.key }
+                }
+                if (toDispatch.isNotEmpty()) {
+                    dispatchItems(toDispatch)
+                }
+                publishUiState()
+            } finally {
+                if (!startupReady.isCompleted) {
+                    startupReady.complete(Unit)
+                }
             }
-            if (toDispatch.isNotEmpty()) {
-                dispatchItems(toDispatch)
-            }
-            publishUiState()
 
             // Observe only the small active WorkManager set (max 3 jobs at a time)
             workManager.getWorkInfosByTagFlow(DownloadWorker.WORK_TAG).collect { infos ->
                 handleWorkInfoUpdate(infos)
             }
+        }
+    }
+
+    /**
+     * Suspends until initial startup reconciliation and any in-flight WorkManager enqueues
+     * triggered by background workers (such as periodic podcast sync) have been persisted.
+     */
+    suspend fun awaitPendingDispatches() {
+        startupReady.await()
+        while (true) {
+            val jobs = synchronized(queueLock) { pendingDispatchJobs.toList() }
+            if (jobs.isEmpty()) break
+            jobs.joinAll()
         }
     }
 
@@ -267,7 +312,21 @@ class AndroidDownloadController(
         }
         publishUiState()
         if (toDispatch.isNotEmpty()) {
-            scope.launch { dispatchItems(toDispatch) }
+            launchTrackedDispatch(toDispatch)
+        }
+    }
+
+    private fun launchTrackedDispatch(items: List<DownloadQueueItem>, replaceActive: Boolean = false) {
+        val job = scope.launch {
+            dispatchItems(items, replaceActive = replaceActive)
+        }
+        synchronized(queueLock) {
+            pendingDispatchJobs.add(job)
+        }
+        job.invokeOnCompletion {
+            synchronized(queueLock) {
+                pendingDispatchJobs.remove(job)
+            }
         }
     }
 
@@ -300,10 +359,11 @@ class AndroidDownloadController(
         recovered.values.toList()
     }
 
-    private fun dispatchItems(items: List<DownloadQueueItem>) {
+    private fun dispatchItems(items: List<DownloadQueueItem>, replaceActive: Boolean = false) {
         if (items.isEmpty()) return
+        val wifiOnly = synchronized(queueLock) { downloadOnWifiOnly }
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiredNetworkType(requiredNetworkTypeForDownloads(wifiOnly))
             .build()
 
         for (item in items) {
@@ -330,7 +390,7 @@ class AndroidDownloadController(
 
             val request = requestBuilder.build()
             val shouldEnqueue = synchronized(queueLock) {
-                if (downloadQueue.isActive(item.key) && item.key !in activeWorkIds) {
+                if (downloadQueue.isActive(item.key) && (replaceActive || item.key !in activeWorkIds)) {
                     activeWorkIds[item.key] = request.id
                     true
                 } else {
@@ -338,11 +398,13 @@ class AndroidDownloadController(
                 }
             }
             if (shouldEnqueue) {
-                workManager.enqueueUniqueWork(
-                    uniqueName,
-                    ExistingWorkPolicy.REPLACE,
-                    request
-                )
+                runCatching {
+                    workManager.enqueueUniqueWork(
+                        uniqueName,
+                        ExistingWorkPolicy.REPLACE,
+                        request
+                    ).result.get()
+                }
             }
         }
         publishUiState()

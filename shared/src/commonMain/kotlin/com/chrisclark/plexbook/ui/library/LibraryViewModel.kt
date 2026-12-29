@@ -24,6 +24,7 @@ import com.chrisclark.plexbook.domain.model.SourceFilter
 import com.chrisclark.plexbook.domain.model.Track
 import com.chrisclark.plexbook.domain.repository.LibraryRepository
 import com.chrisclark.plexbook.domain.repository.PodcastRepository
+import com.chrisclark.plexbook.domain.util.PlaylistAlbumResolver
 import com.chrisclark.plexbook.domain.util.SortKey
 import com.chrisclark.plexbook.platform.DownloadController
 import com.chrisclark.plexbook.platform.ExternalBrowserLauncher
@@ -152,8 +153,11 @@ class LibraryViewModel(
     private val baseLibraryFlow = combine(
         combine(
             libraryRepository.observeAllBooks(),
-            podcastRepository.observePodcastTileMeta()
-        ) { allBooks, podcastTileMeta -> allBooks to podcastTileMeta },
+            podcastRepository.observePodcastTileMeta(),
+            libraryRepository.observeDownloadedPlaylistTracks()
+        ) { allBooks, podcastTileMeta, downloadedPlaylistTracks ->
+            Triple(allBooks, podcastTileMeta, downloadedPlaylistTracks)
+        },
         _searchQuery,
         _selectedArtistName,
         preferencesRepository.preferences,
@@ -161,10 +165,24 @@ class LibraryViewModel(
     ) { booksAndMeta, query, selectedArtist, prefs, online ->
         val allBooks = booksAndMeta.first
         val podcastTileMeta = booksAndMeta.second
+        val downloadedPlaylistTracks = booksAndMeta.third
         val sourceFilter = prefs.sourceFilter
         val contentFilter = prefs.contentFilter
         val musicViewMode = prefs.musicViewMode
-        val hasMusicLibrary = allBooks.any { it.book.isMusicOrPlaylist }
+
+        val playlistResolved = PlaylistAlbumResolver.resolvePlaylistDerivedAlbums(
+            allBooks = allBooks,
+            downloadedPlaylistTracks = downloadedPlaylistTracks
+        )
+        val playlistLocalCountsByBookId = playlistResolved.associate {
+            it.bookWithProgress.book.id to it.bookWithProgress.localTrackCount
+        }
+        val playlistOnlyLocalAlbums = playlistResolved
+            .filter { !it.isDirectBookMatch || !it.bookWithProgress.book.isLocallyAvailable }
+            .map { it.bookWithProgress }
+
+        val localOnlyMode = !online || sourceFilter == SourceFilter.LOCAL
+        val hasMusicLibrary = allBooks.any { it.book.isMusicOrPlaylist } || playlistOnlyLocalAlbums.isNotEmpty()
         val effectiveContentFilter = if (contentFilter == LibraryContentFilter.MUSIC && !hasMusicLibrary) {
             LibraryContentFilter.ALL
         } else {
@@ -192,6 +210,22 @@ class LibraryViewModel(
             }
         }
 
+        fun annotateLocalTrackCount(item: BookWithProgress): BookWithProgress {
+            val count = playlistLocalCountsByBookId[item.book.id] ?: 0
+            return if (count > 0 && item.localTrackCount != count) {
+                item.copy(localTrackCount = count)
+            } else {
+                item
+            }
+        }
+
+        val localMusicAlbums = (
+            allBooks
+                .filter { it.book.isMusicLibraryItem && it.book.isLocallyAvailable }
+                .map(::annotateLocalTrackCount) +
+                playlistOnlyLocalAlbums
+            ).sortedBy { it.book.sortTitle }
+
         val q = query.trim()
         fun matchesBookQuery(item: BookWithProgress): Boolean {
             if (q.isEmpty()) return true
@@ -207,8 +241,17 @@ class LibraryViewModel(
                     item.book.isAudiobookLibraryItem && matchesConnectivity(item)
                 }
             } else {
-                allBooks.filter { item ->
+                val directMatches = allBooks.filter { item ->
                     !item.book.isPlaylistItem && matchesConnectivity(item) && matchesBookQuery(item)
+                }.map(::annotateLocalTrackCount)
+                if (localOnlyMode) {
+                    val existingIds = directMatches.map { it.book.id }.toSet()
+                    val playlistAlbumMatches = playlistOnlyLocalAlbums.filter {
+                        it.book.id !in existingIds && matchesBookQuery(it)
+                    }
+                    (directMatches + playlistAlbumMatches).sortedBy { it.book.sortTitle }
+                } else {
+                    directMatches
                 }
             }
 
@@ -226,8 +269,12 @@ class LibraryViewModel(
             )
 
             LibraryContentFilter.MUSIC -> when (musicViewMode) {
-                MusicViewMode.ALBUMS -> allBooks.filter { item ->
-                    item.book.isMusicLibraryItem && matchesConnectivity(item) && matchesBookQuery(item)
+                MusicViewMode.ALBUMS -> if (localOnlyMode) {
+                    localMusicAlbums.filter { matchesBookQuery(it) }
+                } else {
+                    allBooks.filter { item ->
+                        item.book.isMusicLibraryItem && matchesConnectivity(item) && matchesBookQuery(item)
+                    }.map(::annotateLocalTrackCount)
                 }
 
                 MusicViewMode.PLAYLISTS -> allBooks.filter { item ->
@@ -235,8 +282,12 @@ class LibraryViewModel(
                 }
 
                 MusicViewMode.ARTISTS -> {
-                    val musicAlbums = allBooks.filter { item ->
-                        item.book.isMusicLibraryItem && matchesConnectivity(item)
+                    val musicAlbums = if (localOnlyMode) {
+                        localMusicAlbums
+                    } else {
+                        allBooks.filter { item ->
+                            item.book.isMusicLibraryItem && matchesConnectivity(item)
+                        }.map(::annotateLocalTrackCount)
                     }
                     val allArtistGroups = groupAlbumsByArtist(musicAlbums)
                     if (effectiveSelectedArtist != null) {
@@ -266,6 +317,7 @@ class LibraryViewModel(
             artists = artists,
             selectedArtistName = effectiveSelectedArtist,
             podcastTileMeta = podcastTileMeta,
+            playlistOnlyLocalAlbums = playlistOnlyLocalAlbums,
             totalCount = allBooks.count { !it.book.isPlaylistItem },
             searchQuery = query,
             sourceFilter = sourceFilter,
@@ -372,8 +424,21 @@ class LibraryViewModel(
         }
 
         // Build Home "Music" 4-thumbnail collage tile (using next 4 items in Music Now Playing)
-        val availableMusicItems = snapshot.allBooks.filter { item ->
-            item.book.isMusicOrPlaylist && (snapshot.isOnline || item.book.isLocallyAvailable)
+        val localOnlyMode = !snapshot.isOnline || snapshot.sourceFilter == SourceFilter.LOCAL
+        val directAvailableMusic = snapshot.allBooks.filter { item ->
+            item.book.isMusicOrPlaylist && when {
+                !snapshot.isOnline -> item.book.isLocallyAvailable
+                snapshot.sourceFilter == SourceFilter.ALL -> true
+                snapshot.sourceFilter == SourceFilter.PLEX -> item.book.source == BookSource.PLEX
+                snapshot.sourceFilter == SourceFilter.LOCAL -> item.book.isLocallyAvailable
+                else -> true
+            }
+        }
+        val availableMusicItems = if (localOnlyMode) {
+            val existingIds = directAvailableMusic.map { it.book.id }.toSet()
+            directAvailableMusic + snapshot.playlistOnlyLocalAlbums.filter { it.book.id !in existingIds }
+        } else {
+            directAvailableMusic
         }
         val musicHomeTile = if (availableMusicItems.isNotEmpty()) {
             val activeMusicItem = snapshot.preferences.lastPlayedMusicId
@@ -460,6 +525,7 @@ class LibraryViewModel(
         val artists: List<ArtistGroup>,
         val selectedArtistName: String?,
         val podcastTileMeta: Map<String, PodcastTileMeta>,
+        val playlistOnlyLocalAlbums: List<BookWithProgress>,
         val totalCount: Int,
         val searchQuery: String,
         val sourceFilter: SourceFilter,
@@ -927,7 +993,7 @@ class LibraryViewModel(
         }
         val toDownload = artist.albums
             .map { it.book }
-            .filter { it.source == BookSource.PLEX && !it.isDownloaded }
+            .filter { it.source == BookSource.PLEX && !it.isVirtualPlaylistAlbum && !it.isDownloaded }
         if (toDownload.isEmpty()) {
             _messages.tryEmit("All albums by ${artist.name} are already downloaded")
             return
@@ -946,7 +1012,7 @@ class LibraryViewModel(
         viewModelScope.launch {
             val downloaded = artist.albums
                 .map { it.book }
-                .filter { it.source == BookSource.PLEX && it.isDownloaded }
+                .filter { it.source == BookSource.PLEX && !it.isVirtualPlaylistAlbum && it.isDownloaded }
             downloaded.forEach { downloadController.deleteDownload(it.id) }
             if (downloaded.isNotEmpty()) {
                 _messages.tryEmit("Removed downloads for ${artist.name}")

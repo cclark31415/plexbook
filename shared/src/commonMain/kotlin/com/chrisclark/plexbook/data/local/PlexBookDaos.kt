@@ -106,6 +106,30 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE localUri IS NOT NULL AND localUri != ''")
     suspend fun getAllDownloadedTracks(): List<TrackEntity>
 
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN books b ON b.id = t.bookId
+        WHERE b.source = 'PLEX'
+          AND b.librarySectionKey = '__plex_playlists__'
+          AND t.localUri IS NOT NULL AND t.localUri != ''
+        ORDER BY t.bookId ASC, t.trackIndex ASC
+        """
+    )
+    fun observeDownloadedPlaylistTracks(): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN books b ON b.id = t.bookId
+        WHERE b.source = 'PLEX'
+          AND b.librarySectionKey = '__plex_playlists__'
+          AND t.localUri IS NOT NULL AND t.localUri != ''
+        ORDER BY t.bookId ASC, t.trackIndex ASC
+        """
+    )
+    suspend fun getDownloadedPlaylistTracks(): List<TrackEntity>
+
     @Query("SELECT COUNT(*) FROM tracks WHERE localUri = :localUri")
     suspend fun countTracksUsingLocalUri(localUri: String): Int
 }

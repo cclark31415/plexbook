@@ -18,7 +18,8 @@ interface AudioPlayerController {
         chapters: List<Chapter>,
         startTrackIndex: Int = 0,
         startPositionMs: Long = 0L,
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        localOnly: Boolean = false
     )
 
     fun play()

@@ -95,14 +95,17 @@ class PreferencesPersistenceTest {
         val defaults = firstSession.preferences.first()
         assertEquals(3, defaults.maxSimultaneousDownloads)
         assertEquals(true, defaults.backgroundDownloadsEnabled)
+        assertEquals(false, defaults.downloadOnWifiOnly)
 
         firstSession.setMaxSimultaneousDownloads(2)
         firstSession.setBackgroundDownloadsEnabled(false)
+        firstSession.setDownloadOnWifiOnly(true)
 
         val secondSession = PreferencesRepository(backingStore)
         val restored = secondSession.preferences.first()
         assertEquals(2, restored.maxSimultaneousDownloads)
         assertEquals(false, restored.backgroundDownloadsEnabled)
+        assertEquals(true, restored.downloadOnWifiOnly)
 
         // Verify out-of-range values are safely clamped to 1..3
         secondSession.setMaxSimultaneousDownloads(99)
